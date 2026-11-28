@@ -40,10 +40,8 @@ const state = {
   view: "grid",
   adultMode: "blur",
   genresExpanded: false,
+  genreFilterText: "",
   meta: null,
-  featured: [],
-  heroIndex: 0,
-  heroTimer: null,
   lastItems: [],
   activeHls: null,
   activeSection: "catalog",
@@ -310,11 +308,16 @@ function renderGenreSidebar(genres) {
   const coreWrap = document.getElementById("coreGenreList");
   const expWrap = document.getElementById("expandedGenreList");
   const expandBtn = document.getElementById("expandGenresBtn");
+  const needle = (state.genreFilterText || "").trim().toLowerCase();
   coreWrap.innerHTML = "";
   expWrap.innerHTML = "";
 
   let extraCount = 0;
+  let visibleExtra = 0;
   for (const g of genres) {
+    if (g.group !== "core") extraCount += 1;
+    if (needle && !g.name.toLowerCase().includes(needle)) continue;
+
     const btn = el("button", "genre-filter-btn");
     btn.type = "button";
     btn.dataset.genreId = g.id;
@@ -333,14 +336,65 @@ function renderGenreSidebar(genres) {
     if (g.group === "core") {
       coreWrap.appendChild(btn);
     } else {
-      extraCount += 1;
+      visibleExtra += 1;
       expWrap.appendChild(btn);
     }
   }
 
+  // Auto-reveal matching extended genres while user types in "Find a genre..."
+  expWrap.classList.toggle("collapsed", !state.genresExpanded && !(needle && visibleExtra > 0));
+  expandBtn.style.display = needle ? "none" : "";
   expandBtn.textContent = state.genresExpanded
     ? "− COLLAPSE EXTRA STEAM GENRES"
     : `+ EXPAND ALL STEAM GENRES (+${extraCount})`;
+}
+
+function hasAnyFilterActive() {
+  return Boolean(
+    state.q.trim() || state.genres.size || state.badges.size || state.size || state.savedOnly || state.sort !== "newest"
+  );
+}
+
+function resetAllFilters({ keepSearch = false } = {}) {
+  if (!keepSearch) {
+    state.q = "";
+    const si = document.getElementById("searchInput");
+    const cb = document.getElementById("searchClearBtn");
+    if (si) si.value = "";
+    if (cb) cb.classList.remove("visible");
+  }
+  state.genres.clear();
+  state.badges.clear();
+  state.size = "";
+  state.savedOnly = false;
+  state.sort = "newest";
+  state.page = 1;
+  state.genreFilterText = "";
+  const gf = document.getElementById("genreQuickFilter");
+  if (gf) gf.value = "";
+  if (state.meta?.genres) renderGenreSidebar(state.meta.genres);
+  const ss = document.getElementById("sortSelect");
+  if (ss) ss.value = "newest";
+  if (state.activeSection === "ranking") showSection("catalog");
+  syncSidebarActiveStates();
+  loadGames();
+}
+
+function syncNavbarActiveState() {
+  let targetPreset = "all";
+  if (state.activeSection === "ranking") targetPreset = "ranking";
+  else if (state.savedOnly) targetPreset = "saved";
+  else if (!state.genres.size && !state.size && !state.q.trim()) {
+    if (state.badges.size === 1) {
+      const only = [...state.badges][0];
+      if (["new", "online", "bypass", "denuvo", "hypervisor"].includes(only)) targetPreset = only;
+    } else if (!state.badges.size && state.sort === "downloads") {
+      targetPreset = "popular";
+    }
+  }
+  document.querySelectorAll(".gnav-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.preset === targetPreset);
+  });
 }
 
 function syncSidebarActiveStates() {
@@ -351,17 +405,25 @@ function syncSidebarActiveStates() {
     btn.classList.toggle("active", state.genres.has(btn.dataset.genreId));
   });
   document.querySelectorAll(".qgenre-btn[data-genre]").forEach((btn) => {
-    btn.classList.toggle("active", state.genres.has(btn.dataset.genre) && state.genres.size === 1);
+    const gid = btn.dataset.genre;
+    btn.classList.toggle("active", gid === "" ? state.genres.size === 0 : state.genres.has(gid));
   });
   document.querySelectorAll(".size-filter-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.size === state.size);
   });
+  const clearGenresBtn = document.getElementById("clearGenresBtn");
+  if (clearGenresBtn) clearGenresBtn.hidden = state.genres.size === 0;
+
+  const topResetBtn = document.getElementById("topResetBtn");
+  if (topResetBtn) topResetBtn.hidden = !hasAnyFilterActive();
+
   const filterTotal = state.badges.size + state.genres.size + (state.size ? 1 : 0);
   const countBadge = document.getElementById("mobileFilterCount");
   if (countBadge) {
     countBadge.hidden = filterTotal === 0;
     countBadge.textContent = String(filterTotal);
   }
+  syncNavbarActiveState();
   renderActiveChips();
 }
 
@@ -369,12 +431,38 @@ function renderActiveChips() {
   const wrap = document.getElementById("activeChips");
   wrap.innerHTML = "";
   const genreLookup = new Map((state.meta?.genres || []).map((g) => [g.id, g.name]));
+  const sizeLabels = { xs: "< 5 GB", sm: "5–25 GB", md: "25–80 GB", lg: "80+ GB" };
+
+  if (state.q.trim()) {
+    const chip = el("button", "chip-remove", `Search: "${state.q.trim()}" ×`);
+    chip.type = "button";
+    chip.onclick = () => {
+      state.q = "";
+      document.getElementById("searchInput").value = "";
+      document.getElementById("searchClearBtn").classList.remove("visible");
+      state.page = 1;
+      syncSidebarActiveStates();
+      loadGames();
+    };
+    wrap.appendChild(chip);
+  }
 
   for (const b of state.badges) {
     const chip = el("button", "chip-remove", `${b.toUpperCase()} ×`);
     chip.type = "button";
     chip.onclick = () => {
       state.badges.delete(b);
+      state.page = 1;
+      syncSidebarActiveStates();
+      loadGames();
+    };
+    wrap.appendChild(chip);
+  }
+  if (state.size) {
+    const chip = el("button", "chip-remove", `Size: ${sizeLabels[state.size] || state.size} ×`);
+    chip.type = "button";
+    chip.onclick = () => {
+      state.size = "";
       state.page = 1;
       syncSidebarActiveStates();
       loadGames();
@@ -392,142 +480,12 @@ function renderActiveChips() {
     };
     wrap.appendChild(chip);
   }
-}
-
-async function fetchFeatured() {
-  const data = await apiFetchJson("/api/featured");
-  if (!data.ready || !data.items?.length) {
-    setTimeout(fetchFeatured, 1000);
-    return;
+  if (wrap.childElementCount > 1 || hasAnyFilterActive()) {
+    const resetChip = el("button", "chip-reset-all", "↺ RESET ALL");
+    resetChip.type = "button";
+    resetChip.onclick = () => resetAllFilters();
+    wrap.appendChild(resetChip);
   }
-  state.featured = data.items;
-  renderHero(0);
-  startHeroRotation();
-}
-
-function startHeroRotation() {
-  clearInterval(state.heroTimer);
-  state.heroTimer = setInterval(() => {
-    if (state.featured.length > 1) {
-      renderHero((state.heroIndex + 1) % state.featured.length);
-    }
-  }, 6500);
-}
-
-function renderHero(index) {
-  if (!state.featured.length) return;
-  state.heroIndex = (index + state.featured.length) % state.featured.length;
-  const game = state.featured[state.heroIndex];
-  const stage = document.getElementById("heroStage");
-  const dots = document.getElementById("heroDots");
-  stage.innerHTML = "";
-  dots.innerHTML = "";
-
-  state.featured.forEach((_, i) => {
-    const d = el("button", "hero-dot" + (i === state.heroIndex ? " active" : ""));
-    d.type = "button";
-    d.setAttribute("aria-label", `Spotlight ${i + 1}`);
-    d.onclick = () => { renderHero(i); startHeroRotation(); };
-    dots.appendChild(d);
-  });
-
-  const card = el("div", "hero-card");
-  const media = el("div", "hero-media");
-  const mainImg = el("img", "hero-main-img");
-  mainImg.alt = game.name;
-  attachImageWithFallback(mainImg, game, true);
-  media.appendChild(mainImg);
-  media.appendChild(el("div", "hero-media-overlay"));
-  media.onclick = () => openDetailModal(game.appid);
-
-  const info = el("div", "hero-info");
-  const topBlock = el("div");
-  const title = el("h3", "hero-title", game.name);
-  const sub = el(
-    "div",
-    "meta-k",
-    `${game.genre_name} • ${game.size_gb} • ${game.downloads.toLocaleString()} downloads`
-  );
-  sub.style.margin = "4px 0 10px";
-  sub.style.fontFamily = "var(--font-mono)";
-  sub.style.fontSize = "11px";
-
-  topBlock.appendChild(title);
-  topBlock.appendChild(sub);
-  topBlock.appendChild(renderBadgeRow(game, true));
-
-  const thumbs = el("div", "hero-thumbs");
-  (game.screenshots || []).slice(0, 4).forEach((shotUrl) => {
-    const t = el("img", "hero-thumb");
-    t.src = shotUrl;
-    t.alt = `${game.name} screenshot`;
-    t.loading = "lazy";
-    t.addEventListener("mouseenter", () => { mainImg.src = shotUrl; });
-    t.addEventListener("click", (e) => { e.stopPropagation(); mainImg.src = shotUrl; });
-    thumbs.appendChild(t);
-  });
-
-  const desc = el(
-    "p",
-    "hero-desc",
-    game.short_description || "Steam metadata synced — click Inspect Entry for full details & screenshots."
-  );
-
-  const actions = el("div", "hero-actions");
-  const inspectBtn = el("button", "cyber-btn cyber-btn-primary", "INSPECT ENTRY");
-  inspectBtn.type = "button";
-  inspectBtn.onclick = () => openDetailModal(game.appid);
-
-  actions.appendChild(inspectBtn);
-
-  const heroTrailer = game.trailers?.[0];
-  if (heroTrailer && (heroTrailer.microtrailer_mp4 || heroTrailer.hls_url)) {
-    let previewVideo = null;
-    const trailerBtn = el("button", "cyber-btn cyber-btn-secondary", "▶ PREVIEW TRAILER");
-    trailerBtn.type = "button";
-    trailerBtn.onclick = () => {
-      if (previewVideo) {
-        previewVideo.remove();
-        previewVideo = null;
-        mainImg.style.display = "";
-        trailerBtn.textContent = "▶ PREVIEW TRAILER";
-        startHeroRotation();
-        return;
-      }
-      clearInterval(state.heroTimer);
-      previewVideo = el("video", "hero-main-img");
-      previewVideo.muted = true;
-      previewVideo.loop = true;
-      previewVideo.playsInline = true;
-      previewVideo.controls = true;
-      previewVideo.poster = heroTrailer.thumbnail || game.header_url || "";
-      previewVideo.src = heroTrailer.microtrailer_mp4 || heroTrailer.microtrailer_webm || "";
-      if (!previewVideo.src && heroTrailer.hls_url) {
-        attachVideoStream(previewVideo, heroTrailer, true);
-      } else {
-        previewVideo.play().catch(() => {});
-      }
-      previewVideo.onclick = (e) => e.stopPropagation();
-      mainImg.style.display = "none";
-      media.insertBefore(previewVideo, media.firstChild);
-      trailerBtn.textContent = "■ STOP PREVIEW";
-    };
-    actions.appendChild(trailerBtn);
-  }
-
-  const copyBtn = el("button", "cyber-btn cyber-btn-secondary", `COPY APPID: ${game.appid}`);
-  copyBtn.type = "button";
-  copyBtn.onclick = () => copyAppId(game.appid, copyBtn);
-  actions.appendChild(copyBtn);
-
-  info.appendChild(topBlock);
-  if (thumbs.childElementCount) info.appendChild(thumbs);
-  info.appendChild(desc);
-  info.appendChild(actions);
-
-  card.appendChild(media);
-  card.appendChild(info);
-  stage.appendChild(card);
 }
 
 function renderSkeletons() {
@@ -597,7 +555,24 @@ function renderCatalogItems(items) {
   grid.innerHTML = "";
 
   if (!items.length) {
-    const empty = el("div", "results-toolbar", "No matching games found. Try resetting filters or searching another title / AppID.");
+    const empty = el("div", "empty-state-box");
+    const msg = state.q.trim()
+      ? `No games found matching "${state.q.trim()}".`
+      : "No games match your selected filters.";
+    empty.appendChild(el("div", "", msg));
+
+    const actions = el("div", "empty-state-actions");
+    if (state.q.trim() && (state.badges.size || state.genres.size || state.size || state.savedOnly)) {
+      const searchEverywhereBtn = el("button", "cyber-btn cyber-btn-primary", `Search "${state.q.trim()}" in All Titles`);
+      searchEverywhereBtn.type = "button";
+      searchEverywhereBtn.onclick = () => resetAllFilters({ keepSearch: true });
+      actions.appendChild(searchEverywhereBtn);
+    }
+    const resetBtn = el("button", "cyber-btn cyber-btn-secondary", "↺ Reset All Filters");
+    resetBtn.type = "button";
+    resetBtn.onclick = () => resetAllFilters();
+    actions.appendChild(resetBtn);
+    empty.appendChild(actions);
     grid.appendChild(empty);
     return;
   }
@@ -1029,11 +1004,9 @@ function closeDetailModal() {
 
 function showSection(section) {
   state.activeSection = section;
-  const feat = document.getElementById("featuredSection");
   const cat = document.querySelector(".catalog-layout");
   const rankSec = document.getElementById("rankingSection");
   const isRank = section === "ranking";
-  if (feat) feat.hidden = isRank;
   if (cat) cat.style.display = isRank ? "none" : "";
   if (rankSec) rankSec.hidden = !isRank;
   if (isRank) {
@@ -1195,13 +1168,28 @@ function wireEvents() {
     clearBtn.classList.toggle("visible", state.q.length > 0);
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      if (state.activeSection === "ranking") {
-        document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "all"));
-        showSection("catalog");
-      }
+      if (state.activeSection === "ranking") showSection("catalog");
       state.page = 1;
+      syncSidebarActiveStates();
       loadGames();
-    }, 260);
+    }, 240);
+  });
+
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.q) {
+      searchInput.value = "";
+      state.q = "";
+      clearBtn.classList.remove("visible");
+      state.page = 1;
+      syncSidebarActiveStates();
+      loadGames();
+    } else if (e.key === "Enter") {
+      clearTimeout(debounceTimer);
+      if (state.activeSection === "ranking") showSection("catalog");
+      state.page = 1;
+      syncSidebarActiveStates();
+      loadGames();
+    }
   });
 
   clearBtn.addEventListener("click", () => {
@@ -1209,29 +1197,28 @@ function wireEvents() {
     state.q = "";
     clearBtn.classList.remove("visible");
     state.page = 1;
+    syncSidebarActiveStates();
     loadGames();
   });
 
-  const cfgBtn = document.getElementById("searchConfigBtn");
-  const pop = document.getElementById("searchPopover");
-  cfgBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    pop.classList.toggle("open");
-  });
-  document.addEventListener("click", () => pop.classList.remove("open"));
-  pop.addEventListener("click", (e) => e.stopPropagation());
-
-  const nameToggle = document.getElementById("toggleSearchName");
-  const appIdToggle = document.getElementById("toggleSearchAppId");
-  const updateSearchFlags = () => {
-    if (!nameToggle.checked && !appIdToggle.checked) nameToggle.checked = true;
-    state.searchName = nameToggle.checked;
-    state.searchAppId = appIdToggle.checked;
-    state.page = 1;
-    loadGames();
+  const pillName = document.getElementById("pillSearchName");
+  const pillAppId = document.getElementById("pillSearchAppId");
+  const updateSearchPills = (toggledName) => {
+    if (toggledName) state.searchName = !state.searchName;
+    else state.searchAppId = !state.searchAppId;
+    if (!state.searchName && !state.searchAppId) state.searchName = true;
+    pillName.classList.toggle("active", state.searchName);
+    pillAppId.classList.toggle("active", state.searchAppId);
+    if (state.q.trim()) {
+      state.page = 1;
+      loadGames();
+    }
   };
-  nameToggle.addEventListener("change", updateSearchFlags);
-  appIdToggle.addEventListener("change", updateSearchFlags);
+  pillName.addEventListener("click", () => updateSearchPills(true));
+  pillAppId.addEventListener("click", () => updateSearchPills(false));
+
+  const topReset = document.getElementById("topResetBtn");
+  if (topReset) topReset.addEventListener("click", () => resetAllFilters());
 
   // Badge filters
   document.querySelectorAll(".badge-filter-btn").forEach((btn) => {
@@ -1252,17 +1239,37 @@ function wireEvents() {
     if (state.meta?.genres) renderGenreSidebar(state.meta.genres);
   });
 
-  // Quick genres subnav
+  // Sidebar genre instant filter + quick clear
+  const genreQuickFilter = document.getElementById("genreQuickFilter");
+  if (genreQuickFilter) {
+    genreQuickFilter.addEventListener("input", () => {
+      state.genreFilterText = genreQuickFilter.value;
+      if (state.meta?.genres) renderGenreSidebar(state.meta.genres);
+    });
+  }
+  const clearGenresBtn = document.getElementById("clearGenresBtn");
+  if (clearGenresBtn) {
+    clearGenresBtn.addEventListener("click", () => {
+      state.genres.clear();
+      state.page = 1;
+      syncSidebarActiveStates();
+      loadGames();
+    });
+  }
+
+  // Quick genres subnav (synchronized multi-select + "All Genres" clear)
   document.querySelectorAll(".qgenre-btn[data-genre]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (state.activeSection === "ranking") {
-        document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "all"));
-        showSection("catalog");
-      }
+      if (state.activeSection === "ranking") showSection("catalog");
       state.savedOnly = false;
       const gid = btn.dataset.genre;
-      if (state.genres.size === 1 && state.genres.has(gid)) state.genres.clear();
-      else state.genres = new Set([gid]);
+      if (gid === "") {
+        state.genres.clear();
+      } else if (state.genres.has(gid)) {
+        state.genres.delete(gid);
+      } else {
+        state.genres.add(gid);
+      }
       state.page = 1;
       syncSidebarActiveStates();
       loadGames();
@@ -1362,24 +1369,12 @@ function wireEvents() {
     loadRanking(false);
   });
 
-  document.getElementById("clearAllFilters").addEventListener("click", () => {
-    state.q = "";
-    state.genres.clear();
-    state.badges.clear();
-    state.size = "";
-    state.savedOnly = false;
-    state.sort = "newest";
-    state.page = 1;
-    searchInput.value = "";
-    clearBtn.classList.remove("visible");
-    document.getElementById("sortSelect").value = "newest";
-    syncSidebarActiveStates();
-    loadGames();
-  });
+  document.getElementById("clearAllFilters").addEventListener("click", () => resetAllFilters());
 
   document.getElementById("sortSelect").addEventListener("change", (e) => {
     state.sort = e.target.value;
     state.page = 1;
+    syncSidebarActiveStates();
     loadGames();
   });
 
@@ -1408,14 +1403,12 @@ function wireEvents() {
     });
   });
 
-  document.getElementById("heroPrev").addEventListener("click", () => {
-    renderHero(state.heroIndex - 1);
-    startHeroRotation();
-  });
-  document.getElementById("heroNext").addEventListener("click", () => {
-    renderHero(state.heroIndex + 1);
-    startHeroRotation();
-  });
+  // Back to top button
+  const btt = document.getElementById("backToTopBtn");
+  if (btt) {
+    window.addEventListener("scroll", () => { btt.hidden = window.scrollY < 420; }, { passive: true });
+    btt.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+  }
 
   // Mobile sidebar drawer
   const sidebar = document.getElementById("filterSidebar");
@@ -1452,6 +1445,5 @@ fetchMeta();
 if (state.activeSection === "ranking") {
   showSection("ranking");
 } else {
-  fetchFeatured();
   loadGames();
 }

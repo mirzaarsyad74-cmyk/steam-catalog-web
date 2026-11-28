@@ -55,6 +55,7 @@
   <div class="store-subnav">
     <div class="subnav-inner">
       <div class="quick-genres" id="quickGenres">
+        <button type="button" class="qgenre-btn active" data-genre="">All Genres</button>
         <button type="button" class="qgenre-btn" data-genre="1">Action</button>
         <button type="button" class="qgenre-btn" data-genre="3">RPG</button>
         <button type="button" class="qgenre-btn" data-genre="25">Adventure</button>
@@ -70,36 +71,20 @@
           <svg class="search-svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
             <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
           </svg>
-          <input type="text" id="searchInput" class="search-input" placeholder="Search Steam title or AppID..." autocomplete="off" />
+          <input type="text" id="searchInput" class="search-input" placeholder="Search title, series, or AppID..." autocomplete="off" />
           <button type="button" id="searchClearBtn" class="search-clear" title="Clear search">×</button>
-          <button type="button" id="searchConfigBtn" class="search-config-btn" title="Search fields">⚙</button>
-          <div class="search-popover" id="searchPopover">
-            <label><input type="checkbox" id="toggleSearchName" checked /> Search Title</label>
-            <label><input type="checkbox" id="toggleSearchAppId" checked /> Search AppID</label>
+          <div class="search-mode-pills" role="group" aria-label="Search fields">
+            <button type="button" id="pillSearchName" class="search-mode-pill active" title="Match game title">Title</button>
+            <button type="button" id="pillSearchAppId" class="search-mode-pill active" title="Match Steam AppID">AppID</button>
           </div>
         </div>
+        <button type="button" id="topResetBtn" class="top-reset-btn" hidden title="Reset all active filters & search">↺ Reset</button>
       </div>
     </div>
   </div>
 
   <!-- Main Store Container -->
   <div class="store-shell">
-    <!-- Steam-style Featured & Recommended Hero Carousel -->
-    <section class="featured-section" id="featuredSection" aria-label="Featured and Recommended">
-      <div class="section-heading">
-        <h2><span class="accent-slash">//</span> FEATURED &amp; RECOMMENDED</h2>
-        <div class="hero-controls">
-          <button type="button" class="hero-nav-btn" id="heroPrev" aria-label="Previous featured">&lsaquo;</button>
-          <div class="hero-dots" id="heroDots"></div>
-          <button type="button" class="hero-nav-btn" id="heroNext" aria-label="Next featured">&rsaquo;</button>
-        </div>
-      </div>
-
-      <div class="hero-stage" id="heroStage">
-        <div class="hero-skeleton">LOADING CYBERSTREAM SPOTLIGHT...</div>
-      </div>
-    </section>
-
     <!-- Two-column Steam Store Catalog Area -->
     <div class="catalog-layout">
       <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
@@ -164,8 +149,9 @@
         <div class="filter-group">
           <div class="filter-group-title">
             <span>STEAM GENRES</span>
-            <span class="genre-hint">Multi-select</span>
+            <button type="button" id="clearGenresBtn" class="mini-reset-link" hidden>Clear</button>
           </div>
+          <input type="text" id="genreQuickFilter" class="genre-quick-filter" placeholder="Find a genre..." autocomplete="off" />
           <div class="genre-list" id="coreGenreList"></div>
           <div class="genre-list collapsed" id="expandedGenreList"></div>
           <button type="button" class="expand-genres-btn" id="expandGenresBtn">
@@ -252,6 +238,9 @@
 
   <!-- Copy Notification Toast -->
   <div class="cyber-toast" id="cyberToast" role="status" aria-live="polite"></div>
+
+  <!-- Back to Top Button -->
+  <button type="button" id="backToTopBtn" class="back-to-top-btn" hidden aria-label="Scroll to top">↑ TOP</button>
 
   <script type="module" src="/static/app.js"></script>
 </body>
