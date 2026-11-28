@@ -32,6 +32,7 @@
           <button type="button" class="gnav-btn" data-preset="bypass">BYPASS</button>
           <button type="button" class="gnav-btn" data-preset="denuvo">DENUVO</button>
           <button type="button" class="gnav-btn" data-preset="hypervisor">HYPERVISOR</button>
+          <button type="button" class="gnav-btn" data-preset="ranking">RANKING</button>
         </nav>
       </div>
       <div class="header-right">
@@ -194,6 +195,29 @@
         <div id="paginationBar" class="pagination-bar"></div>
       </main>
     </div>
+
+    <!-- Live Top 30 Ranking View -->
+    <section class="ranking-section" id="rankingSection" hidden aria-label="Live Top 30 Ranking">
+      <div class="ranking-header">
+        <div>
+          <h2><span class="accent-slash">//</span> LIVE TOP 30 RANKING</h2>
+          <p class="ranking-sub">Real-time rank movements with animated climb &amp; drop indicators</p>
+        </div>
+        <div class="ranking-controls">
+          <div class="ranking-mode-tabs" role="tablist">
+            <button type="button" class="rmode-btn active" data-rmode="players">LIVE STEAM PLAYERS</button>
+            <button type="button" class="rmode-btn" data-rmode="downloads">TOP DOWNLOADS</button>
+            <button type="button" class="rmode-btn" data-rmode="rising">HOT &amp; RISING</button>
+          </div>
+          <div class="ranking-sync-box">
+            <span class="live-beacon"></span>
+            <span id="rankingSyncText">LIVE • 20s</span>
+            <button type="button" id="rankingRefreshBtn" class="cyber-btn cyber-btn-secondary">REFRESH</button>
+          </div>
+        </div>
+      </div>
+      <div class="ranking-board" id="rankingBoard"></div>
+    </section>
   </div>
 
   <!-- Steam Store Style Game Detail Modal -->

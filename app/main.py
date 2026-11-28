@@ -29,11 +29,35 @@ async def lifespan(_: FastAPI):
     import asyncio
 
     asyncio.create_task(steam.ensure_tags_loaded())
+    asyncio.create_task(_seed_ranking_baseline())
     try:
         yield
     finally:
         await catalog.stop()
         await steam.close()
+
+
+async def _seed_ranking_baseline() -> None:
+    import asyncio
+
+    for _ in range(40):
+        if catalog.ready:
+            break
+        await asyncio.sleep(0.5)
+    if not catalog.ready:
+        return
+    try:
+        cands = catalog.ranking_candidates("players", hide_adult=False)
+        counts = await steam.get_live_player_counts([c["appid"] for c in cands], ttl_seconds=20)
+        ordered_players = sorted(
+            ((c, counts.get(c["appid"], 0)) for c in cands),
+            key=lambda p: (p[1], p[0]["downloads"]),
+            reverse=True,
+        )
+        catalog.apply_rank_deltas("players:0", ordered_players)
+        catalog.apply_rank_deltas("downloads:0", [(c, c["downloads"]) for c in cands])
+    except Exception:
+        pass
 
 
 app = FastAPI(title="CyberSteam Vault", version="1.0.0", lifespan=lifespan)
@@ -100,6 +124,55 @@ async def featured() -> dict[str, Any]:
     return {
         "ready": catalog.ready,
         "items": [_merge_card_payload(p, hydrated.get(p["appid"], {})) for p in picks],
+    }
+
+
+@app.get("/api/ranking")
+async def live_ranking(
+    mode: str = Query(default="players"),
+    hide_adult: bool = Query(default=False),
+) -> dict[str, Any]:
+    mode_clean = mode if mode in {"players", "downloads", "rising"} else "players"
+    if not catalog.ready:
+        return {"ready": False, "mode": mode_clean, "updated_at": int(time.time()), "items": []}
+
+    if mode_clean in {"downloads", "rising"}:
+        await catalog.refresh_if_stale(max_age=60)
+
+    candidates = catalog.ranking_candidates(mode_clean, hide_adult=hide_adult)
+    candidate_ids = [c["appid"] for c in candidates]
+    player_counts = await steam.get_live_player_counts(candidate_ids, ttl_seconds=20)
+
+    if mode_clean == "players":
+        ordered = sorted(
+            ((c, player_counts.get(c["appid"], 0)) for c in candidates),
+            key=lambda pair: (pair[1], pair[0]["downloads"]),
+            reverse=True,
+        )
+    else:
+        ordered = [(c, c["downloads"]) for c in candidates]
+
+    ranked_rows = catalog.apply_rank_deltas(f"{mode_clean}:{'1' if hide_adult else '0'}", ordered)
+    hydrated = await steam.hydrate_batch([r["entry"]["appid"] for r in ranked_rows])
+
+    items: list[dict[str, Any]] = []
+    for r in ranked_rows:
+        entry = r["entry"]
+        merged = _merge_card_payload(entry, hydrated.get(entry["appid"], {}))
+        merged["rank"] = r["rank"]
+        merged["prev_rank"] = r["prev_rank"]
+        merged["rank_delta"] = r["rank_delta"]
+        merged["is_new_rank"] = r["is_new_rank"]
+        merged["metric_value"] = r["metric"]
+        merged["metric_delta"] = r["metric_delta"]
+        merged["current_players"] = player_counts.get(entry["appid"], 0)
+        items.append(merged)
+
+    return {
+        "ready": True,
+        "mode": mode_clean,
+        "updated_at": int(time.time()),
+        "items": items,
     }
 
 

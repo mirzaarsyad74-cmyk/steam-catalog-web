@@ -112,10 +112,28 @@ def test_parse_browse_trailers() -> None:
         asyncio.run(client.close())
 
 
+def test_ranking_deltas() -> None:
+    store = CatalogStore()
+    a = normalize_entry({"appid": "1", "name": "Game A", "downloads": 100})
+    b = normalize_entry({"appid": "2", "name": "Game B", "downloads": 90})
+    c = normalize_entry({"appid": "3", "name": "Game C", "downloads": 80})
+
+    # Baseline pass
+    rows1 = store.apply_rank_deltas("players:0", [(a, 500), (b, 400)])
+    assert rows1[0]["rank"] == 1 and rows1[0]["rank_delta"] == 0
+
+    # Game B climbs over Game A, Game C enters
+    rows2 = store.apply_rank_deltas("players:0", [(b, 650), (a, 450), (c, 300)])
+    assert rows2[0]["entry"]["appid"] == "2" and rows2[0]["rank_delta"] == 1 and rows2[0]["metric_delta"] == 250
+    assert rows2[1]["entry"]["appid"] == "1" and rows2[1]["rank_delta"] == -1 and rows2[1]["metric_delta"] == -50
+    assert rows2[2]["entry"]["appid"] == "3" and rows2[2]["is_new_rank"] is True
+
+
 if __name__ == "__main__":
     test_normalize_badges_and_genres()
     test_sanitize_steam_html()
     test_catalog_query_filters()
     test_steam_genres_taxonomy()
     test_parse_browse_trailers()
+    test_ranking_deltas()
     print("All unit tests passed!")

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from datetime import datetime, timedelta
 import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -74,7 +76,10 @@ class CatalogStore:
         self.badge_counts: dict[str, int] = {}
         self.ready = False
         self.last_updated: str = ""
+        self.last_refresh_ts: float = 0.0
+        self._refresh_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[None] | None = None
+        self._rank_state: dict[str, dict[str, dict[str, Any]]] = {}
 
     async def start(self) -> None:
         self._refresh_task = asyncio.create_task(self._refresh_loop())
@@ -91,6 +96,14 @@ class CatalogStore:
         while True:
             await self.refresh_once()
             await asyncio.sleep(REFRESH_SECONDS)
+
+    async def refresh_if_stale(self, max_age: int = 60) -> bool:
+        if self.ready and (time.time() - self.last_refresh_ts) < max_age:
+            return False
+        async with self._refresh_lock:
+            if self.ready and (time.time() - self.last_refresh_ts) < max_age:
+                return False
+            return await self.refresh_once()
 
     async def refresh_once(self) -> bool:
         try:
@@ -128,6 +141,7 @@ class CatalogStore:
             self.by_appid = by_appid
             self.genre_counts = genre_meta
             self.badge_counts = dict(badges)
+            self.last_refresh_ts = time.time()
             self.ready = True
             return True
         except Exception:
@@ -213,3 +227,90 @@ class CatalogStore:
         add_from([x for x in top_dl if x["bypass"] or x["online"] or x["denuvo"]], 4)
         add_from(top_dl, limit)
         return picks[:limit]
+
+    def ranking_candidates(self, mode: str, *, hide_adult: bool = False) -> list[dict[str, Any]]:
+        """Return candidate items for Top 30 ranking modes."""
+        pool = [x for x in self.items if not (hide_adult and x["adult"])]
+        if mode == "rising":
+            cutoff = (datetime.utcnow() - timedelta(days=90)).strftime("%Y-%m-%d")
+            recent = [x for x in pool if x["added_on"][:10] >= cutoff]
+            recent.sort(key=lambda x: x["downloads"], reverse=True)
+            return recent[:50] if recent else sorted(pool, key=lambda x: x["added_on"], reverse=True)[:50]
+        return sorted(pool, key=lambda x: x["downloads"], reverse=True)[:50]
+
+    def apply_rank_deltas(
+        self, mode: str, ordered: list[tuple[dict[str, Any], int]]
+    ) -> list[dict[str, Any]]:
+        """Compute rank movement (up/down/new) and metric deltas against last observed shift."""
+        now = time.time()
+        prev_map = self._rank_state.setdefault(mode, {})
+        top30 = ordered[:30]
+        new_ranks = {entry["appid"]: idx for idx, (entry, _) in enumerate(top30, 1)}
+        new_metrics = {entry["appid"]: metric for entry, metric in top30}
+
+        has_baseline = bool(prev_map)
+        changed = not has_baseline or any(
+            (aid not in prev_map)
+            or prev_map[aid]["rank"] != rank
+            or prev_map[aid]["metric"] != new_metrics[aid]
+            for aid, rank in new_ranks.items()
+        )
+
+        rows: list[dict[str, Any]] = []
+        for idx, (entry, metric) in enumerate(top30, 1):
+            aid = entry["appid"]
+            old = prev_map.get(aid)
+            if not has_baseline:
+                rank_delta = 0
+                metric_delta = 0
+                is_new = False
+                prev_rank = idx
+                shift_ts = 0.0
+            elif old is None:
+                rank_delta = 0
+                metric_delta = 0
+                is_new = True
+                prev_rank = None
+                shift_ts = now
+            elif old["rank"] != idx or old["metric"] != metric:
+                rank_delta = old["rank"] - idx
+                metric_delta = metric - old["metric"]
+                is_new = False
+                prev_rank = old["rank"]
+                shift_ts = now
+            else:
+                # Hold recent movement badge for up to 5 minutes so live animations/indicators remain readable
+                keep = (now - old.get("shift_ts", 0.0)) < 300
+                rank_delta = old.get("last_rank_delta", 0) if keep else 0
+                metric_delta = old.get("last_metric_delta", 0) if keep else 0
+                is_new = old.get("last_is_new", False) if keep else False
+                prev_rank = old.get("last_prev_rank", idx) if keep else idx
+                shift_ts = old.get("shift_ts", 0.0) if keep else 0.0
+
+            rows.append(
+                {
+                    "entry": entry,
+                    "rank": idx,
+                    "prev_rank": prev_rank,
+                    "rank_delta": rank_delta,
+                    "metric": metric,
+                    "metric_delta": metric_delta,
+                    "is_new_rank": is_new,
+                    "_shift_ts": shift_ts,
+                }
+            )
+
+        if changed:
+            self._rank_state[mode] = {
+                r["entry"]["appid"]: {
+                    "rank": r["rank"],
+                    "metric": r["metric"],
+                    "last_rank_delta": r["rank_delta"],
+                    "last_metric_delta": r["metric_delta"],
+                    "last_is_new": r["is_new_rank"],
+                    "last_prev_rank": r["prev_rank"],
+                    "shift_ts": r["_shift_ts"],
+                }
+                for r in rows
+            }
+        return rows

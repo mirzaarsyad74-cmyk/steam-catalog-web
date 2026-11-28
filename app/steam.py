@@ -20,6 +20,7 @@ STEAM_TRAILER_BASE = "https://video.akamai.steamstatic.com/store_trailers/"
 STEAM_GET_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1"
 STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 STEAM_POPULAR_TAGS_URL = "https://store.steampowered.com/tagdata/populartags/english"
+STEAM_CURRENT_PLAYERS_URL = "https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1"
 
 META_TTL_OK = 7 * 86400
 META_TTL_MISS = 6 * 3600
@@ -159,6 +160,8 @@ class SteamStoreClient:
         self._inflight_meta: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._inflight_details: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._lru_meta: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._player_cache: dict[str, tuple[float, int]] = {}
+        self._player_lock = asyncio.Lock()
         self._tag_names: dict[int, str] = self._load_cached_tags()
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(10.0, connect=5.0),
@@ -489,3 +492,56 @@ class SteamStoreClient:
             return fallback
         finally:
             self._inflight_details.pop(appid, None)
+
+    async def get_live_player_counts(self, appids: list[str], ttl_seconds: int = 20) -> dict[str, int]:
+        """Fetch live concurrent Steam player counts with 20s cache and concurrency cap."""
+        clean_ids = [str(a).strip() for a in appids if str(a).strip().isdigit()]
+        if not clean_ids:
+            return {}
+
+        now = time.time()
+        out: dict[str, int] = {}
+        missing: list[str] = []
+        for aid in clean_ids:
+            cached = self._player_cache.get(aid)
+            if cached and cached[0] > now:
+                out[aid] = cached[1]
+            else:
+                missing.append(aid)
+
+        if not missing:
+            return out
+
+        async with self._player_lock:
+            now = time.time()
+            still_missing: list[str] = []
+            for aid in missing:
+                cached = self._player_cache.get(aid)
+                if cached and cached[0] > now:
+                    out[aid] = cached[1]
+                else:
+                    still_missing.append(aid)
+
+            if still_missing:
+                sem = asyncio.Semaphore(12)
+
+                async def fetch_one(aid: str) -> tuple[str, int]:
+                    async with sem:
+                        try:
+                            resp = await self._http.get(
+                                STEAM_CURRENT_PLAYERS_URL, params={"appid": aid}, timeout=6.0
+                            )
+                            resp.raise_for_status()
+                            cnt = int((resp.json().get("response") or {}).get("player_count") or 0)
+                            return aid, cnt
+                        except Exception:
+                            prev = self._player_cache.get(aid)
+                            return aid, prev[1] if prev else 0
+
+                results = await asyncio.gather(*(fetch_one(aid) for aid in still_missing))
+                exp = time.time() + ttl_seconds
+                for aid, cnt in results:
+                    self._player_cache[aid] = (exp, cnt)
+                    out[aid] = cnt
+
+        return out

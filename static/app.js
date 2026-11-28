@@ -34,6 +34,11 @@ const state = {
   heroTimer: null,
   lastItems: [],
   activeHls: null,
+  activeSection: "catalog",
+  rankMode: "players",
+  rankPollTimer: null,
+  rankTickTimer: null,
+  rankCountdown: 20,
 };
 
 function destroyActiveHls() {
@@ -172,12 +177,17 @@ function copyAppId(appid, btn) {
 
 function syncUrl() {
   const p = new URLSearchParams();
-  if (state.q) p.set("q", state.q);
-  if (state.genres.size) p.set("genres", [...state.genres].join(","));
-  if (state.badges.size) p.set("badges", [...state.badges].join(","));
-  if (state.sort !== "newest") p.set("sort", state.sort);
-  if (state.page > 1) p.set("page", String(state.page));
-  if (state.view !== "grid") p.set("view", state.view);
+  if (state.activeSection === "ranking") {
+    p.set("tab", "ranking");
+    if (state.rankMode !== "players") p.set("rmode", state.rankMode);
+  } else {
+    if (state.q) p.set("q", state.q);
+    if (state.genres.size) p.set("genres", [...state.genres].join(","));
+    if (state.badges.size) p.set("badges", [...state.badges].join(","));
+    if (state.sort !== "newest") p.set("sort", state.sort);
+    if (state.page > 1) p.set("page", String(state.page));
+    if (state.view !== "grid") p.set("view", state.view);
+  }
   if (state.adultMode !== "blur") p.set("adult", state.adultMode);
   const qs = p.toString();
   history.replaceState(null, "", qs ? `?${qs}` : "/");
@@ -185,6 +195,8 @@ function syncUrl() {
 
 function loadStateFromUrl() {
   const p = new URLSearchParams(window.location.search);
+  state.activeSection = p.get("tab") === "ranking" ? "ranking" : "catalog";
+  state.rankMode = ["players", "downloads", "rising"].includes(p.get("rmode")) ? p.get("rmode") : "players";
   state.q = p.get("q") || "";
   if (p.get("genres")) state.genres = new Set(p.get("genres").split(",").filter(Boolean));
   if (p.get("badges")) state.badges = new Set(p.get("badges").split(",").filter(Boolean));
@@ -198,6 +210,10 @@ function loadStateFromUrl() {
   document.getElementById("adultModeSelect").value = state.adultMode;
   document.getElementById("searchClearBtn").classList.toggle("visible", state.q.length > 0);
   document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === state.view));
+  document.querySelectorAll(".rmode-btn").forEach((b) => b.classList.toggle("active", b.dataset.rmode === state.rankMode));
+  if (state.activeSection === "ranking") {
+    document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "ranking"));
+  }
 }
 
 async function fetchMeta() {
@@ -861,6 +877,164 @@ function closeDetailModal() {
   modal.setAttribute("aria-hidden", "true");
 }
 
+function showSection(section) {
+  state.activeSection = section;
+  const feat = document.getElementById("featuredSection");
+  const cat = document.querySelector(".catalog-layout");
+  const rankSec = document.getElementById("rankingSection");
+  const isRank = section === "ranking";
+  if (feat) feat.hidden = isRank;
+  if (cat) cat.style.display = isRank ? "none" : "";
+  if (rankSec) rankSec.hidden = !isRank;
+  if (isRank) {
+    loadRanking(true);
+    startRankingPolling();
+  } else {
+    stopRankingPolling();
+  }
+}
+
+function stopRankingPolling() {
+  clearInterval(state.rankPollTimer);
+  clearInterval(state.rankTickTimer);
+  state.rankPollTimer = null;
+  state.rankTickTimer = null;
+}
+
+function startRankingPolling() {
+  stopRankingPolling();
+  state.rankCountdown = 20;
+  const label = document.getElementById("rankingSyncText");
+  state.rankTickTimer = setInterval(() => {
+    state.rankCountdown -= 1;
+    if (state.rankCountdown <= 0) state.rankCountdown = 20;
+    if (label) label.textContent = `LIVE • ${state.rankCountdown}s`;
+  }, 1000);
+  state.rankPollTimer = setInterval(() => {
+    state.rankCountdown = 20;
+    loadRanking(false);
+  }, 20000);
+}
+
+async function loadRanking(showSkeleton = false) {
+  syncUrl();
+  const board = document.getElementById("rankingBoard");
+  if (showSkeleton && !board.childElementCount) {
+    board.innerHTML = '<div class="hero-skeleton">SYNCING LIVE TOP 30 LEADERBOARD...</div>';
+  }
+  const params = new URLSearchParams({
+    mode: state.rankMode,
+    hide_adult: String(state.adultMode === "hide"),
+  });
+  const data = await apiFetchJson(`/api/ranking?${params.toString()}`);
+  if (!data.ready) {
+    setTimeout(() => loadRanking(showSkeleton), 900);
+    return;
+  }
+  renderRankingRows(data.items || [], data.mode);
+}
+
+function renderRankingRows(items, mode) {
+  const board = document.getElementById("rankingBoard");
+  const prevTops = new Map();
+  board.querySelectorAll(".rank-row[data-appid]").forEach((row) => {
+    prevTops.set(row.dataset.appid, row.getBoundingClientRect().top);
+  });
+
+  board.innerHTML = "";
+  const isPlayersMode = mode === "players";
+
+  for (const item of items) {
+    const isBlurredAdult = state.adultMode === "blur" && item.badges?.adult;
+    const topCls = item.rank <= 3 ? ` rank-top-${item.rank}` : "";
+    const row = el("article", `rank-row${topCls}${isBlurredAdult ? " adult-blurred" : ""}`);
+    row.dataset.appid = item.appid;
+    row.onclick = () => openDetailModal(item.appid);
+
+    const posCol = el("div", "rank-pos-col");
+    posCol.appendChild(el("span", "rank-num", `#${item.rank}`));
+    if (item.is_new_rank) {
+      posCol.appendChild(el("span", "rank-move new-entry", "★ NEW"));
+    } else if (item.rank_delta > 0) {
+      posCol.appendChild(el("span", "rank-move up", `▲ +${item.rank_delta}`));
+    } else if (item.rank_delta < 0) {
+      posCol.appendChild(el("span", "rank-move down", `▼ ${item.rank_delta}`));
+    } else {
+      posCol.appendChild(el("span", "rank-move flat", "•"));
+    }
+
+    const artWrap = el("div", "rank-art-wrap");
+    const img = el("img", "rank-art");
+    img.alt = item.name;
+    img.loading = "lazy";
+    attachImageWithFallback(img, item, true);
+    artWrap.appendChild(img);
+    if (isBlurredAdult) artWrap.appendChild(el("div", "adult-veil", "18+"));
+
+    const infoCol = el("div", "rank-info-col");
+    const titleLine = el("div", "");
+    titleLine.style.display = "flex";
+    titleLine.style.alignItems = "center";
+    titleLine.style.gap = "8px";
+    titleLine.style.flexWrap = "wrap";
+    titleLine.appendChild(el("h3", "card-title", item.name));
+    titleLine.appendChild(el("span", "genre-pill", item.genre_name));
+    if (item.trailers?.length) titleLine.appendChild(el("span", "trailer-chip", "▶ TRAILER"));
+    infoCol.appendChild(titleLine);
+    infoCol.appendChild(renderBadgeRow(item, true));
+    infoCol.appendChild(el("p", "card-desc", item.short_description || `Steam AppID ${item.appid}`));
+
+    const statsCol = el("div", "rank-stats-col");
+    const primaryLabel = isPlayersMode
+      ? `${(item.current_players || 0).toLocaleString()} PLAYING`
+      : `${(item.downloads || 0).toLocaleString()} DL`;
+    statsCol.appendChild(el("div", "rank-primary-stat", primaryLabel));
+
+    if (item.metric_delta) {
+      const sign = item.metric_delta > 0 ? "+" : "";
+      const cls = item.metric_delta > 0 ? "pos" : "neg";
+      const unit = isPlayersMode ? "players" : "dl";
+      statsCol.appendChild(el("span", `rank-delta-pill ${cls}`, `${sign}${item.metric_delta.toLocaleString()} ${unit}`));
+    }
+
+    const secondaryLabel = isPlayersMode
+      ? `${(item.downloads || 0).toLocaleString()} DL • ${item.size_gb}`
+      : `${(item.current_players || 0).toLocaleString()} playing • ${item.size_gb}`;
+    statsCol.appendChild(el("div", "rank-secondary-stat", secondaryLabel));
+
+    row.appendChild(posCol);
+    row.appendChild(artWrap);
+    row.appendChild(infoCol);
+    row.appendChild(statsCol);
+    board.appendChild(row);
+  }
+
+  // FLIP smooth vertical glide animation for rows changing positions
+  if (prevTops.size) {
+    board.querySelectorAll(".rank-row[data-appid]").forEach((row) => {
+      const oldTop = prevTops.get(row.dataset.appid);
+      if (oldTop === undefined) {
+        row.classList.add("row-entered");
+        return;
+      }
+      const dy = oldTop - row.getBoundingClientRect().top;
+      if (Math.abs(dy) > 2) {
+        row.style.transition = "none";
+        row.style.transform = `translateY(${dy}px)`;
+        row.getBoundingClientRect();
+        row.style.transition = "transform 0.58s cubic-bezier(0.22, 1, 0.36, 1)";
+        row.style.transform = "translateY(0)";
+        row.classList.add(dy > 0 ? "row-moved-up" : "row-moved-down");
+        setTimeout(() => {
+          row.style.transition = "";
+          row.style.transform = "";
+          row.classList.remove("row-moved-up", "row-moved-down");
+        }, 1800);
+      }
+    });
+  }
+}
+
 function wireEvents() {
   const searchInput = document.getElementById("searchInput");
   const clearBtn = document.getElementById("searchClearBtn");
@@ -871,6 +1045,10 @@ function wireEvents() {
     clearBtn.classList.toggle("visible", state.q.length > 0);
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
+      if (state.activeSection === "ranking") {
+        document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "all"));
+        showSection("catalog");
+      }
       state.page = 1;
       loadGames();
     }, 260);
@@ -927,6 +1105,10 @@ function wireEvents() {
   // Quick genres subnav
   document.querySelectorAll(".qgenre-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.activeSection === "ranking") {
+        document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "all"));
+        showSection("catalog");
+      }
       const gid = btn.dataset.genre;
       if (state.genres.size === 1 && state.genres.has(gid)) state.genres.clear();
       else state.genres = new Set([gid]);
@@ -942,6 +1124,11 @@ function wireEvents() {
       document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const preset = btn.dataset.preset;
+      if (preset === "ranking") {
+        showSection("ranking");
+        return;
+      }
+      showSection("catalog");
       state.badges.clear();
       state.genres.clear();
       state.sort = "newest";
@@ -956,6 +1143,20 @@ function wireEvents() {
       syncSidebarActiveStates();
       loadGames();
     });
+  });
+
+  // Ranking mode tabs & manual refresh
+  document.querySelectorAll(".rmode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.rankMode = btn.dataset.rmode;
+      document.querySelectorAll(".rmode-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      state.rankCountdown = 20;
+      loadRanking(true);
+    });
+  });
+  document.getElementById("rankingRefreshBtn").addEventListener("click", () => {
+    state.rankCountdown = 20;
+    loadRanking(false);
   });
 
   document.getElementById("clearAllFilters").addEventListener("click", () => {
@@ -980,6 +1181,10 @@ function wireEvents() {
   document.getElementById("adultModeSelect").addEventListener("change", (e) => {
     const prev = state.adultMode;
     state.adultMode = e.target.value;
+    if (state.activeSection === "ranking") {
+      loadRanking(false);
+      return;
+    }
     if (prev === "hide" || state.adultMode === "hide") {
       state.page = 1;
       loadGames();
@@ -1039,5 +1244,9 @@ loadStateFromUrl();
 wireEvents();
 syncSidebarActiveStates();
 fetchMeta();
-fetchFeatured();
-loadGames();
+if (state.activeSection === "ranking") {
+  showSection("ranking");
+} else {
+  fetchFeatured();
+  loadGames();
+}
