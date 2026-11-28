@@ -1,0 +1,163 @@
+"""FastAPI entrypoint serving the Steam Cyberpunk Vault API and static web interface."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import os
+import time
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.catalog import CatalogStore
+from app.steam import SteamStoreClient
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+catalog = CatalogStore()
+steam = SteamStoreClient()
+STARTED_AT = int(time.time())
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await catalog.start()
+    import asyncio
+
+    asyncio.create_task(steam.ensure_tags_loaded())
+    try:
+        yield
+    finally:
+        await catalog.stop()
+        await steam.close()
+
+
+app = FastAPI(title="CyberSteam Vault", version="1.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+def _merge_card_payload(entry: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "appid": entry["appid"],
+        "name": entry["name"],
+        "added_on": entry["added_on"],
+        "downloads": entry["downloads"],
+        "new": entry["new"],
+        "size_gb": entry["size_gb"],
+        "genre_id": entry["genre_id"],
+        "genre_name": entry["genre_name"],
+        "genre_group": entry["genre_group"],
+        "badges": {
+            "bypass": entry["bypass"],
+            "denuvo": entry["denuvo"],
+            "hypervisor": entry["hypervisor"],
+            "online": entry["online"],
+            "adult": entry["adult"],
+        },
+        "st_file": entry["st_file"],
+        "cover_url": meta.get("cover_url"),
+        "header_url": meta.get("header_url"),
+        "hero_url": meta.get("hero_url"),
+        "short_description": meta.get("short_description") or "",
+        "developers": meta.get("developers") or [],
+        "publishers": meta.get("publishers") or [],
+        "tags": meta.get("tags") or [],
+        "screenshots": meta.get("screenshots") or [],
+        "release_ts": meta.get("release_ts"),
+    }
+
+
+@app.get("/healthz")
+@app.head("/healthz")
+async def healthz() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "ready": catalog.ready,
+        "total": len(catalog.items),
+        "uptime_s": int(time.time()) - STARTED_AT,
+    }
+
+
+@app.get("/api/catalog/meta")
+async def catalog_meta() -> dict[str, Any]:
+    return {
+        "ready": catalog.ready,
+        "total": len(catalog.items),
+        "genres": catalog.genre_counts,
+        "badges": catalog.badge_counts,
+    }
+
+
+@app.get("/api/featured")
+async def featured() -> dict[str, Any]:
+    picks = catalog.featured_picks(limit=6)
+    hydrated = await steam.hydrate_batch([p["appid"] for p in picks])
+    return {
+        "ready": catalog.ready,
+        "items": [_merge_card_payload(p, hydrated.get(p["appid"], {})) for p in picks],
+    }
+
+
+@app.get("/api/games")
+async def list_games(
+    q: str = Query(default="", max_length=120),
+    search_name: bool = Query(default=True),
+    search_appid: bool = Query(default=True),
+    genres: str = Query(default=""),
+    badges: str = Query(default=""),
+    hide_adult: bool = Query(default=False),
+    sort: str = Query(default="newest"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=24, ge=1, le=48),
+) -> dict[str, Any]:
+    genre_list = [g.strip() for g in genres.split(",") if g.strip()] if genres else None
+    badge_list = [b.strip() for b in badges.split(",") if b.strip()] if badges else None
+
+    result = catalog.query(
+        q=q,
+        search_name=search_name,
+        search_appid=search_appid,
+        genres=genre_list,
+        badges=badge_list,
+        hide_adult=hide_adult,
+        sort=sort,
+        page=page,
+        limit=limit,
+    )
+    hydrated = await steam.hydrate_batch([x["appid"] for x in result["items"]])
+    result["items"] = [_merge_card_payload(x, hydrated.get(x["appid"], {})) for x in result["items"]]
+    return result
+
+
+@app.get("/api/games/{appid}")
+async def game_detail(appid: str) -> dict[str, Any]:
+    entry = catalog.by_appid.get(appid)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Game not found in catalog")
+
+    batch_meta, full_details = await _fetch_detail_pair(appid)
+    payload = _merge_card_payload(entry, batch_meta)
+    payload["details"] = full_details
+    return payload
+
+
+async def _fetch_detail_pair(appid: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    import asyncio
+
+    meta_map, details = await asyncio.gather(
+        steam.hydrate_batch([appid]),
+        steam.get_app_details(appid),
+    )
+    return meta_map.get(appid, {}), details
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))

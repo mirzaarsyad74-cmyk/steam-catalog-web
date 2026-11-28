@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CYBERSTEAM // Catalog Vault</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="cyber-grid-bg" aria-hidden="true"></div>
+
+  <!-- Steam-style Global Header -->
+  <header class="global-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <button class="mobile-filter-btn" id="mobileFilterBtn" aria-label="Toggle filters">
+          <span></span><span></span><span></span>
+        </button>
+        <a href="/" class="brand-logo" id="brandReset">
+          <span class="brand-mark">CS</span>
+          <span class="brand-text">
+            <span class="brand-title">CYBERSTEAM</span>
+            <span class="brand-sub">ONENNABE // VAULT</span>
+          </span>
+        </a>
+        <nav class="global-nav" aria-label="Storefront sections">
+          <button type="button" class="gnav-btn active" data-preset="all">STOREFRONT</button>
+          <button type="button" class="gnav-btn" data-preset="new">NEW RELEASES</button>
+          <button type="button" class="gnav-btn" data-preset="popular">TOP DOWNLOADED</button>
+          <button type="button" class="gnav-btn" data-preset="online">ONLINE CO-OP</button>
+          <button type="button" class="gnav-btn" data-preset="bypass">BYPASS</button>
+          <button type="button" class="gnav-btn" data-preset="denuvo">DENUVO</button>
+        </nav>
+      </div>
+      <div class="header-right">
+        <div class="telemetry-pill" id="telemetryPill">SYNCING CATALOG...</div>
+        <div class="adult-mode-control" title="18+ Adult Content Display">
+          <label for="adultModeSelect" class="adult-label">18+</label>
+          <select id="adultModeSelect" class="cyber-select compact">
+            <option value="blur">Blur Adult</option>
+            <option value="show">Show All</option>
+            <option value="hide">Hide Adult</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Steam Store Sub-Navbar with Search & Quick Genre Tabs -->
+  <div class="store-subnav">
+    <div class="subnav-inner">
+      <div class="quick-genres" id="quickGenres">
+        <button type="button" class="qgenre-btn" data-genre="1">Action</button>
+        <button type="button" class="qgenre-btn" data-genre="3">RPG</button>
+        <button type="button" class="qgenre-btn" data-genre="25">Adventure</button>
+        <button type="button" class="qgenre-btn" data-genre="23">Indie</button>
+        <button type="button" class="qgenre-btn" data-genre="28">Simulation</button>
+        <button type="button" class="qgenre-btn" data-genre="2">Strategy</button>
+        <button type="button" class="qgenre-btn" data-genre="9">Racing</button>
+      </div>
+
+      <div class="store-search-box">
+        <div class="search-field-wrap">
+          <svg class="search-svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+          </svg>
+          <input type="text" id="searchInput" class="search-input" placeholder="Search Steam title or AppID..." autocomplete="off" />
+          <button type="button" id="searchClearBtn" class="search-clear" title="Clear search">×</button>
+          <button type="button" id="searchConfigBtn" class="search-config-btn" title="Search fields">⚙</button>
+          <div class="search-popover" id="searchPopover">
+            <label><input type="checkbox" id="toggleSearchName" checked /> Search Title</label>
+            <label><input type="checkbox" id="toggleSearchAppId" checked /> Search AppID</label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Store Container -->
+  <div class="store-shell">
+    <!-- Steam-style Featured & Recommended Hero Carousel -->
+    <section class="featured-section" id="featuredSection" aria-label="Featured and Recommended">
+      <div class="section-heading">
+        <h2><span class="accent-slash">//</span> FEATURED &amp; RECOMMENDED</h2>
+        <div class="hero-controls">
+          <button type="button" class="hero-nav-btn" id="heroPrev" aria-label="Previous featured">&lsaquo;</button>
+          <div class="hero-dots" id="heroDots"></div>
+          <button type="button" class="hero-nav-btn" id="heroNext" aria-label="Next featured">&rsaquo;</button>
+        </div>
+      </div>
+
+      <div class="hero-stage" id="heroStage">
+        <div class="hero-skeleton">LOADING CYBERSTREAM SPOTLIGHT...</div>
+      </div>
+    </section>
+
+    <!-- Two-column Steam Store Catalog Area -->
+    <div class="catalog-layout">
+      <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+      <!-- Left Sidebar: Badges + Expandable Steam Genres -->
+      <aside class="filter-sidebar" id="filterSidebar">
+        <div class="sidebar-top-row">
+          <span class="sidebar-title">FILTER MATRIX</span>
+          <button type="button" id="clearAllFilters" class="clear-filters-btn">RESET</button>
+        </div>
+
+        <div class="filter-group">
+          <div class="filter-group-title">SUPPORT &amp; DRM BADGES</div>
+          <div class="badge-filter-list" id="badgeFilterList">
+            <button type="button" class="badge-filter-btn" data-badge="bypass">
+              <span class="badge-dot dot-bypass"></span>
+              <span class="bf-label">Bypass</span>
+              <span class="bf-count" id="count-bypass">—</span>
+            </button>
+            <button type="button" class="badge-filter-btn" data-badge="denuvo">
+              <span class="badge-dot dot-denuvo"></span>
+              <span class="bf-label">Denuvo</span>
+              <span class="bf-count" id="count-denuvo">—</span>
+            </button>
+            <button type="button" class="badge-filter-btn" data-badge="hypervisor">
+              <span class="badge-dot dot-hypervisor"></span>
+              <span class="bf-label">Hypervisor</span>
+              <span class="bf-count" id="count-hypervisor">—</span>
+            </button>
+            <button type="button" class="badge-filter-btn" data-badge="online">
+              <span class="badge-dot dot-online"></span>
+              <span class="bf-label">Online</span>
+              <span class="bf-count" id="count-online">—</span>
+            </button>
+            <button type="button" class="badge-filter-btn" data-badge="adult">
+              <span class="badge-dot dot-adult"></span>
+              <span class="bf-label">Adult (18+)</span>
+              <span class="bf-count" id="count-adult">—</span>
+            </button>
+            <button type="button" class="badge-filter-btn" data-badge="new">
+              <span class="badge-dot dot-new"></span>
+              <span class="bf-label">New Added</span>
+              <span class="bf-count" id="count-new">—</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="filter-group">
+          <div class="filter-group-title">
+            <span>STEAM GENRES</span>
+            <span class="genre-hint">Multi-select</span>
+          </div>
+          <div class="genre-list" id="coreGenreList"></div>
+          <div class="genre-list collapsed" id="expandedGenreList"></div>
+          <button type="button" class="expand-genres-btn" id="expandGenresBtn">
+            + EXPAND STEAM GENRES
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Results Area -->
+      <main class="catalog-main">
+        <div class="results-toolbar">
+          <div class="results-status">
+            <span id="resultsCount">Initializing catalog...</span>
+            <div class="active-chips" id="activeChips"></div>
+          </div>
+
+          <div class="results-actions">
+            <label class="sort-wrap">
+              <span>SORT</span>
+              <select id="sortSelect" class="cyber-select">
+                <option value="newest">Recently Added</option>
+                <option value="downloads">Most Downloaded</option>
+                <option value="size_desc">Size (Largest)</option>
+                <option value="size_asc">Size (Smallest)</option>
+                <option value="name">Title (A–Z)</option>
+              </select>
+            </label>
+            <div class="view-toggle" role="group" aria-label="View layout">
+              <button type="button" class="view-btn active" data-view="grid" title="Cover Grid View">GRID</button>
+              <button type="button" class="view-btn" data-view="list" title="Steam Store List View">STEAM LIST</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="catalogGrid" class="catalog-grid view-grid"></div>
+
+        <div id="paginationBar" class="pagination-bar"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Steam Store Style Game Detail Modal -->
+  <div class="modal-backdrop" id="detailModal" aria-hidden="true">
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <button type="button" class="modal-close" id="modalCloseBtn" aria-label="Close modal">✕</button>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Copy Notification Toast -->
+  <div class="cyber-toast" id="cyberToast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

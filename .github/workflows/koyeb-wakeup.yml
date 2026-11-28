@@ -1,0 +1,24 @@
+name: Koyeb Auto Wake-Up
+
+on:
+  schedule:
+    # Ping every 15 minutes (well inside Koyeb's ~60m idle sleep window)
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  wakeup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake up Koyeb service
+        env:
+          TARGET_URL: ${{ vars.KOYEB_APP_URL }}
+        run: |
+          if [ -z "$TARGET_URL" ]; then
+            echo "KOYEB_APP_URL variable is not set yet; skipping."
+            exit 0
+          fi
+          echo "Pinging ${TARGET_URL}/healthz ..."
+          curl -fsS --retry 5 --retry-delay 8 --retry-all-errors --max-time 45 "${TARGET_URL%/}/healthz"
+          echo ""
+          echo "Koyeb node is awake."
