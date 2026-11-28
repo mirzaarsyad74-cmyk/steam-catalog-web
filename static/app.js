@@ -2,10 +2,10 @@ const FALLBACK_SVG =
   "data:image/svg+xml;utf8," +
   encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600">' +
-      '<rect width="400" height="600" fill="#0b111e"/>' +
-      '<rect x="16" y="16" width="368" height="568" fill="none" stroke="#00f0ff" stroke-opacity="0.35" stroke-width="2"/>' +
-      '<text x="200" y="295" text-anchor="middle" fill="#00f0ff" font-family="monospace" font-size="20">NO STEAM ART</text>' +
-      '<text x="200" y="325" text-anchor="middle" fill="#64748b" font-family="monospace" font-size="13">STEAM CATALOG</text>' +
+      '<rect width="400" height="600" fill="#101524"/>' +
+      '<rect x="16" y="16" width="368" height="568" fill="none" stroke="#f068c8" stroke-opacity="0.55" stroke-width="2"/>' +
+      '<text x="200" y="295" text-anchor="middle" fill="#98c0e8" font-family="monospace" font-size="20">NO STEAM ART</text>' +
+      '<text x="200" y="325" text-anchor="middle" fill="#f068c8" font-family="monospace" font-size="13">STEAM CATALOG</text>' +
     "</svg>"
   );
 
@@ -950,6 +950,7 @@ function wireEvents() {
       else if (preset === "online") state.badges.add("online");
       else if (preset === "bypass") state.badges.add("bypass");
       else if (preset === "denuvo") state.badges.add("denuvo");
+      else if (preset === "hypervisor") state.badges.add("hypervisor");
       document.getElementById("sortSelect").value = state.sort;
       state.page = 1;
       syncSidebarActiveStates();
