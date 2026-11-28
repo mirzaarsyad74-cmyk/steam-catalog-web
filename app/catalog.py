@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from datetime import datetime, timedelta
+import gzip
+import json
 import os
 import random
 import re
@@ -16,6 +18,7 @@ import httpx
 from app.steam import STEAM_GENRES
 
 SOURCE_API_URL = os.getenv("ONENNABE_API_URL", "https://steamunlockonennabe.duckdns.org/api/onennabe")
+SEED_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "seed_catalog.json.gz")
 REFRESH_SECONDS = 1800
 _SIZE_RE = re.compile(r"([\d.]+)")
 _ADULT_DESCRIPTORS = frozenset({"1", "3", "4"})
@@ -84,7 +87,55 @@ class CatalogStore:
         self.on_rank_save: Callable[[str, dict[str, dict[str, Any]]], None] | None = None
 
     async def start(self) -> None:
+        self._load_seed()
         self._refresh_task = asyncio.create_task(self._refresh_loop())
+
+    def _apply_raw_list(self, raw_list: list[Any], *, from_seed: bool = False) -> bool:
+        if not isinstance(raw_list, list) or not raw_list:
+            return False
+
+        items: list[dict[str, Any]] = []
+        by_appid: dict[str, dict[str, Any]] = {}
+        genre_counter: Counter[str] = Counter()
+        badges = Counter({"bypass": 0, "denuvo": 0, "hypervisor": 0, "online": 0, "adult": 0, "new": 0})
+
+        for raw in raw_list:
+            if not isinstance(raw, dict) or not raw.get("appid"):
+                continue
+            entry = normalize_entry(raw)
+            items.append(entry)
+            by_appid[entry["appid"]] = entry
+            genre_counter[entry["genre_id"]] += 1
+            for key in ("bypass", "denuvo", "hypervisor", "online", "adult", "new"):
+                if entry[key]:
+                    badges[key] += 1
+
+        genre_meta: list[dict[str, Any]] = []
+        for gid, count in genre_counter.items():
+            name, group = STEAM_GENRES.get(gid, (f"Genre #{gid}", "other"))
+            genre_meta.append({"id": gid, "name": name, "group": group, "count": count})
+        group_order = {"core": 0, "software": 1, "mature": 2, "other": 3}
+        genre_meta.sort(key=lambda g: (group_order.get(g["group"], 9), -g["count"], g["name"]))
+
+        self.items = items
+        self.by_appid = by_appid
+        self.genre_counts = genre_meta
+        self.badge_counts = dict(badges)
+        if not from_seed:
+            self.last_refresh_ts = time.time()
+        self.ready = True
+        return True
+
+    def _load_seed(self) -> None:
+        if self.ready or not os.path.exists(SEED_PATH):
+            return
+        try:
+            with gzip.open(SEED_PATH, "rb") as f:
+                raw_list = json.loads(f.read().decode("utf-8"))
+            if self._apply_raw_list(raw_list, from_seed=True):
+                print(f"[catalog] loaded seed snapshot: {len(self.items)} items", flush=True)
+        except Exception as exc:
+            print(f"[catalog] seed load failed: {exc!r}", flush=True)
 
     async def stop(self) -> None:
         if self._refresh_task:
@@ -100,7 +151,7 @@ class CatalogStore:
             if ok:
                 await asyncio.sleep(REFRESH_SECONDS)
             else:
-                await asyncio.sleep(5 if not self.ready else 60)
+                await asyncio.sleep(30 if not self.ready else 120)
 
     async def refresh_if_stale(self, max_age: int = 60) -> bool:
         if self.ready and (time.time() - self.last_refresh_ts) < max_age:
@@ -112,46 +163,19 @@ class CatalogStore:
 
     async def refresh_once(self) -> bool:
         try:
+            transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(45.0, connect=15.0), follow_redirects=True
+                transport=transport,
+                timeout=httpx.Timeout(30.0, connect=12.0),
+                follow_redirects=True,
             ) as client:
                 resp = await client.get(SOURCE_API_URL, headers={"User-Agent": "Mozilla/5.0"})
                 resp.raise_for_status()
                 raw_list = resp.json()
-            if not isinstance(raw_list, list) or not raw_list:
+            if not self._apply_raw_list(raw_list, from_seed=False):
                 print("[catalog] upstream returned empty/non-list", flush=True)
                 return False
-
-            items: list[dict[str, Any]] = []
-            by_appid: dict[str, dict[str, Any]] = {}
-            genre_counter: Counter[str] = Counter()
-            badges = Counter({"bypass": 0, "denuvo": 0, "hypervisor": 0, "online": 0, "adult": 0, "new": 0})
-
-            for raw in raw_list:
-                if not isinstance(raw, dict) or not raw.get("appid"):
-                    continue
-                entry = normalize_entry(raw)
-                items.append(entry)
-                by_appid[entry["appid"]] = entry
-                genre_counter[entry["genre_id"]] += 1
-                for key in ("bypass", "denuvo", "hypervisor", "online", "adult", "new"):
-                    if entry[key]:
-                        badges[key] += 1
-
-            genre_meta: list[dict[str, Any]] = []
-            for gid, count in genre_counter.items():
-                name, group = STEAM_GENRES.get(gid, (f"Genre #{gid}", "other"))
-                genre_meta.append({"id": gid, "name": name, "group": group, "count": count})
-            group_order = {"core": 0, "software": 1, "mature": 2, "other": 3}
-            genre_meta.sort(key=lambda g: (group_order.get(g["group"], 9), -g["count"], g["name"]))
-
-            self.items = items
-            self.by_appid = by_appid
-            self.genre_counts = genre_meta
-            self.badge_counts = dict(badges)
-            self.last_refresh_ts = time.time()
-            self.ready = True
-            print(f"[catalog] synced {len(items)} items", flush=True)
+            print(f"[catalog] synced {len(self.items)} items from upstream", flush=True)
             return True
         except Exception as exc:
             print(f"[catalog] refresh failed: {exc!r}", flush=True)

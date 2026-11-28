@@ -158,6 +158,14 @@ def test_size_appids_related_and_snapshot_persistence() -> None:
         asyncio.run(client.close())
 
 
+def test_seed_snapshot_load() -> None:
+    store = CatalogStore()
+    store._load_seed()
+    assert store.ready is True
+    assert len(store.items) > 30000
+    assert "1091500" in store.by_appid
+
+
 if __name__ == "__main__":
     test_normalize_badges_and_genres()
     test_sanitize_steam_html()
@@ -166,4 +174,5 @@ if __name__ == "__main__":
     test_parse_browse_trailers()
     test_ranking_deltas()
     test_size_appids_related_and_snapshot_persistence()
+    test_seed_snapshot_load()
     print("All unit tests passed!")
