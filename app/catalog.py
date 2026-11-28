@@ -6,9 +6,10 @@ import asyncio
 from collections import Counter
 from datetime import datetime, timedelta
 import os
+import random
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -80,6 +81,7 @@ class CatalogStore:
         self._refresh_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[None] | None = None
         self._rank_state: dict[str, dict[str, dict[str, Any]]] = {}
+        self.on_rank_save: Callable[[str, dict[str, dict[str, Any]]], None] | None = None
 
     async def start(self) -> None:
         self._refresh_task = asyncio.create_task(self._refresh_loop())
@@ -147,6 +149,52 @@ class CatalogStore:
         except Exception:
             return False
 
+    def _filter_items(
+        self,
+        *,
+        q: str = "",
+        search_name: bool = True,
+        search_appid: bool = True,
+        genres: list[str] | None = None,
+        badges: list[str] | None = None,
+        hide_adult: bool = False,
+        size: str = "",
+        appids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        q_clean = q.strip().lower()
+        terms = [t for t in q_clean.split() if t] if q_clean else []
+        genre_set = set(genres) if genres else None
+        appid_set = set(appids) if appids is not None else None
+        badge_list = [b for b in (badges or []) if b in {"bypass", "denuvo", "hypervisor", "online", "adult", "new"}]
+
+        filtered: list[dict[str, Any]] = []
+        for item in self.items:
+            if appid_set is not None and item["appid"] not in appid_set:
+                continue
+            if hide_adult and item["adult"]:
+                continue
+            if genre_set and item["genre_id"] not in genre_set:
+                continue
+            if badge_list and not all(item[b] for b in badge_list):
+                continue
+            if size:
+                sz = item["size_num"]
+                if size == "xs" and not (0 < sz < 5):
+                    continue
+                if size == "sm" and not (5 <= sz < 25):
+                    continue
+                if size == "md" and not (25 <= sz < 80):
+                    continue
+                if size == "lg" and sz < 80:
+                    continue
+            if terms:
+                name_hit = search_name and (q_clean in item["name_lc"] or all(t in item["name_lc"] for t in terms))
+                id_hit = search_appid and (q_clean in item["appid"])
+                if not name_hit and not id_hit:
+                    continue
+            filtered.append(item)
+        return filtered
+
     def query(
         self,
         *,
@@ -156,29 +204,22 @@ class CatalogStore:
         genres: list[str] | None = None,
         badges: list[str] | None = None,
         hide_adult: bool = False,
+        size: str = "",
+        appids: list[str] | None = None,
         sort: str = "newest",
         page: int = 1,
         limit: int = 24,
     ) -> dict[str, Any]:
-        q_clean = q.strip().lower()
-        terms = [t for t in q_clean.split() if t] if q_clean else []
-        genre_set = set(genres) if genres else None
-        badge_list = [b for b in (badges or []) if b in {"bypass", "denuvo", "hypervisor", "online", "adult", "new"}]
-
-        filtered: list[dict[str, Any]] = []
-        for item in self.items:
-            if hide_adult and item["adult"]:
-                continue
-            if genre_set and item["genre_id"] not in genre_set:
-                continue
-            if badge_list and not all(item[b] for b in badge_list):
-                continue
-            if terms:
-                name_hit = search_name and (q_clean in item["name_lc"] or all(t in item["name_lc"] for t in terms))
-                id_hit = search_appid and (q_clean in item["appid"])
-                if not name_hit and not id_hit:
-                    continue
-            filtered.append(item)
+        filtered = self._filter_items(
+            q=q,
+            search_name=search_name,
+            search_appid=search_appid,
+            genres=genres,
+            badges=badges,
+            hide_adult=hide_adult,
+            size=size,
+            appids=appids,
+        )
 
         if sort == "downloads":
             filtered.sort(key=lambda x: x["downloads"], reverse=True)
@@ -206,6 +247,29 @@ class CatalogStore:
             "total_pages": total_pages,
             "items": slice_items,
         }
+
+    def random_pick(
+        self,
+        *,
+        genres: list[str] | None = None,
+        badges: list[str] | None = None,
+        hide_adult: bool = False,
+        size: str = "",
+    ) -> dict[str, Any] | None:
+        pool = self._filter_items(genres=genres, badges=badges, hide_adult=hide_adult, size=size)
+        return random.choice(pool) if pool else None
+
+    def related_items(self, entry: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
+        """Find related titles sharing the same primary Steam genre."""
+        gid = entry["genre_id"]
+        aid = entry["appid"]
+        same_genre = [
+            x
+            for x in self.items
+            if x["appid"] != aid and x["genre_id"] == gid and (not x["adult"] or entry["adult"])
+        ]
+        same_genre.sort(key=lambda x: x["downloads"], reverse=True)
+        return same_genre[:limit]
 
     def featured_picks(self, limit: int = 8) -> list[dict[str, Any]]:
         """Curated safe-for-work spotlight titles blending newest & top-downloaded entries."""
@@ -313,4 +377,6 @@ class CatalogStore:
                 }
                 for r in rows
             }
+            if self.on_rank_save:
+                self.on_rank_save(mode, self._rank_state[mode])
         return rows

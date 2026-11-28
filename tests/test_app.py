@@ -129,6 +129,35 @@ def test_ranking_deltas() -> None:
     assert rows2[2]["entry"]["appid"] == "3" and rows2[2]["is_new_rank"] is True
 
 
+def test_size_appids_related_and_snapshot_persistence() -> None:
+    store = CatalogStore()
+    a = normalize_entry({"appid": "10", "name": "Small Indie", "primary_genre": "23", "size_gb": "2.50 GB", "downloads": 50})
+    b = normalize_entry({"appid": "20", "name": "Big RPG", "primary_genre": "3", "size_gb": "90.00 GB", "downloads": 200})
+    c = normalize_entry({"appid": "30", "name": "Small Indie 2", "primary_genre": "23", "size_gb": "4.00 GB", "downloads": 80})
+    store.items = [a, b, c]
+    store.ready = True
+
+    xs = store.query(size="xs")
+    assert xs["total"] == 2
+    lg = store.query(size="lg")
+    assert lg["total"] == 1 and lg["items"][0]["appid"] == "20"
+    by_ids = store.query(appids=["20"])
+    assert by_ids["total"] == 1 and by_ids["items"][0]["appid"] == "20"
+    rel = store.related_items(a, limit=5)
+    assert len(rel) == 1 and rel[0]["appid"] == "30"
+    assert store.random_pick(size="lg")["appid"] == "20"
+
+    db_path = os.path.join(os.environ.get("TEMP", "/tmp"), "test_rank_persist.db")
+    client = SteamStoreClient(db_path=db_path)
+    try:
+        client.save_rank_snapshot("players:0", {"10": {"rank": 1, "metric": 500}})
+        loaded = client.load_rank_snapshots()
+        assert loaded["players:0"]["10"]["metric"] == 500
+    finally:
+        import asyncio
+        asyncio.run(client.close())
+
+
 if __name__ == "__main__":
     test_normalize_badges_and_genres()
     test_sanitize_steam_html()
@@ -136,4 +165,5 @@ if __name__ == "__main__":
     test_steam_genres_taxonomy()
     test_parse_browse_trailers()
     test_ranking_deltas()
+    test_size_appids_related_and_snapshot_persistence()
     print("All unit tests passed!")

@@ -1,0 +1,16 @@
+{
+  "name": "Steam Catalog Vault",
+  "short_name": "Steam Vault",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080a12",
+  "theme_color": "#f068c8",
+  "icons": [
+    {
+      "src": "/static/favicon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

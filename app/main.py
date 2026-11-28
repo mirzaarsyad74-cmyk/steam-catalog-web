@@ -25,6 +25,8 @@ STARTED_AT = int(time.time())
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    catalog._rank_state = steam.load_rank_snapshots()
+    catalog.on_rank_save = steam.save_rank_snapshot
     await catalog.start()
     import asyncio
 
@@ -92,6 +94,14 @@ def _merge_card_payload(entry: dict[str, Any], meta: dict[str, Any]) -> dict[str
         "tags": meta.get("tags") or [],
         "screenshots": meta.get("screenshots") or [],
         "trailers": meta.get("trailers") or [],
+        "review_label": meta.get("review_label") or "",
+        "review_pct": meta.get("review_pct"),
+        "review_count": meta.get("review_count"),
+        "price": meta.get("price") or "",
+        "final_price": meta.get("final_price") or "",
+        "discount_pct": meta.get("discount_pct") or 0,
+        "steam_deck": meta.get("steam_deck") or 0,
+        "platforms": meta.get("platforms") or [],
         "release_ts": meta.get("release_ts"),
     }
 
@@ -184,12 +194,15 @@ async def list_games(
     genres: str = Query(default=""),
     badges: str = Query(default=""),
     hide_adult: bool = Query(default=False),
+    size: str = Query(default=""),
+    appids: str = Query(default=""),
     sort: str = Query(default="newest"),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=60),
 ) -> dict[str, Any]:
     genre_list = [g.strip() for g in genres.split(",") if g.strip()] if genres else None
     badge_list = [b.strip() for b in badges.split(",") if b.strip()] if badges else None
+    appid_list = [a.strip() for a in appids.split(",") if a.strip()] if appids else None
 
     result = catalog.query(
         q=q,
@@ -198,6 +211,8 @@ async def list_games(
         genres=genre_list,
         badges=badge_list,
         hide_adult=hide_adult,
+        size=size.strip(),
+        appids=appid_list,
         sort=sort,
         page=page,
         limit=limit,
@@ -207,26 +222,44 @@ async def list_games(
     return result
 
 
+@app.get("/api/random")
+async def random_game(
+    genres: str = Query(default=""),
+    badges: str = Query(default=""),
+    hide_adult: bool = Query(default=False),
+    size: str = Query(default=""),
+) -> dict[str, Any]:
+    genre_list = [g.strip() for g in genres.split(",") if g.strip()] if genres else None
+    badge_list = [b.strip() for b in badges.split(",") if b.strip()] if badges else None
+    pick = catalog.random_pick(genres=genre_list, badges=badge_list, hide_adult=hide_adult, size=size.strip())
+    if not pick:
+        raise HTTPException(status_code=404, detail="No matching title available")
+    return {"appid": pick["appid"], "name": pick["name"]}
+
+
 @app.get("/api/games/{appid}")
 async def game_detail(appid: str) -> dict[str, Any]:
     entry = catalog.by_appid.get(appid)
     if not entry:
         raise HTTPException(status_code=404, detail="Game not found in catalog")
 
-    batch_meta, full_details = await _fetch_detail_pair(appid)
-    payload = _merge_card_payload(entry, batch_meta)
+    related_entries = catalog.related_items(entry, limit=6)
+    batch_meta, full_details = await _fetch_detail_pair(appid, [r["appid"] for r in related_entries])
+    payload = _merge_card_payload(entry, batch_meta.get(appid, {}))
     payload["details"] = full_details
+    payload["related"] = [_merge_card_payload(r, batch_meta.get(r["appid"], {})) for r in related_entries]
     return payload
 
 
-async def _fetch_detail_pair(appid: str) -> tuple[dict[str, Any], dict[str, Any]]:
+async def _fetch_detail_pair(appid: str, extra_ids: list[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     import asyncio
 
+    ids = [appid] + (extra_ids or [])
     meta_map, details = await asyncio.gather(
-        steam.hydrate_batch([appid]),
+        steam.hydrate_batch(ids),
         steam.get_app_details(appid),
     )
-    return meta_map.get(appid, {}), details
+    return meta_map, details
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

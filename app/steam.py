@@ -133,6 +133,14 @@ def fallback_steam_meta(appid: str) -> dict[str, Any]:
         "trailers": [],
         "tags": [],
         "steam_genres": [],
+        "review_label": "",
+        "review_pct": None,
+        "review_count": None,
+        "price": "",
+        "final_price": "",
+        "discount_pct": 0,
+        "steam_deck": 0,
+        "platforms": [],
         "found": False,
     }
 
@@ -154,6 +162,9 @@ class SteamStoreClient:
         )
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS steam_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS rank_snapshots (mode TEXT PRIMARY KEY, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL)"
         )
         self._conn.commit()
         self._db_lock = asyncio.Lock()
@@ -228,7 +239,7 @@ class SteamStoreClient:
                     data = json.loads(row[0])
                     ttl = META_TTL_OK if data.get("found") else META_TTL_MISS
                     expires_at = int(row[1]) + ttl
-                    if expires_at > now and "trailers" in data:
+                    if expires_at > now and "trailers" in data and "review_label" in data:
                         hits[appid] = data
                         self._put_lru(appid, expires_at, data)
                         continue
@@ -311,6 +322,23 @@ class SteamStoreClient:
                     }
                 )
 
+        rev = ((item.get("reviews") or {}).get("summary_filtered")) or {}
+        bpo = item.get("best_purchase_option") or {}
+        plats = item.get("platforms") or {}
+        platform_list = [
+            p
+            for p, ok in (
+                ("WIN", plats.get("windows")),
+                ("MAC", plats.get("mac")),
+                ("LINUX", plats.get("steamos_linux")),
+            )
+            if ok
+        ]
+        orig_price = bpo.get("formatted_original_price") or ""
+        final_price = bpo.get("formatted_final_price") or ""
+        if not orig_price and not final_price and item.get("is_free"):
+            final_price = "Free to Play"
+
         return {
             "appid": appid,
             "steam_name": item.get("name") or "",
@@ -325,6 +353,14 @@ class SteamStoreClient:
             "trailers": trailers,
             "tags": tags,
             "steam_genres": [],
+            "review_label": rev.get("review_score_label") or "",
+            "review_pct": rev.get("percent_positive"),
+            "review_count": rev.get("review_count"),
+            "price": orig_price or final_price,
+            "final_price": final_price or orig_price,
+            "discount_pct": int(bpo.get("discount_pct") or 0),
+            "steam_deck": int(plats.get("steam_deck_compat_category") or 0),
+            "platforms": platform_list,
             "found": True,
         }
 
@@ -374,6 +410,8 @@ class SteamStoreClient:
                         "include_release": True,
                         "include_screenshots": True,
                         "include_trailers": True,
+                        "include_reviews": True,
+                        "include_platforms": True,
                         "include_tag_count": 8,
                     },
                 }
@@ -545,3 +583,23 @@ class SteamStoreClient:
                     out[aid] = cnt
 
         return out
+
+    def load_rank_snapshots(self) -> dict[str, dict[str, dict[str, Any]]]:
+        rows = self._conn.execute("SELECT mode, data_json FROM rank_snapshots").fetchall()
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for mode, raw in rows:
+            try:
+                out[mode] = json.loads(raw)
+            except Exception:
+                pass
+        return out
+
+    def save_rank_snapshot(self, mode: str, state: dict[str, dict[str, Any]]) -> None:
+        try:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO rank_snapshots (mode, data_json, updated_at) VALUES (?, ?, ?)",
+                (mode, json.dumps(state, separators=(",", ":")), int(time.time())),
+            )
+            self._conn.commit()
+        except Exception:
+            pass

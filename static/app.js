@@ -17,12 +17,24 @@ const BADGE_DEFS = [
   { key: "adult", label: "ADULT 18+", cls: "badge-adult" },
 ];
 
+const SAVED_STORAGE_KEY = "steam_vault_saved_v1";
+
+function loadSavedSet() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_STORAGE_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
 const state = {
   q: "",
   searchName: true,
   searchAppId: true,
   genres: new Set(),
   badges: new Set(),
+  size: "",
   sort: "newest",
   page: 1,
   view: "grid",
@@ -35,6 +47,8 @@ const state = {
   lastItems: [],
   activeHls: null,
   activeSection: "catalog",
+  savedOnly: false,
+  savedIds: loadSavedSet(),
   rankMode: "players",
   rankPollTimer: null,
   rankTickTimer: null,
@@ -164,6 +178,56 @@ function renderBadgeRow(game, includeNew = true) {
   return row;
 }
 
+function syncSavedCount() {
+  const navCount = document.getElementById("savedNavCount");
+  if (navCount) navCount.textContent = String(state.savedIds.size);
+  const bannerText = document.getElementById("savedBannerText");
+  if (bannerText) bannerText.textContent = `Saved Titles (${state.savedIds.size})`;
+}
+
+function toggleSavedId(appid, btn) {
+  const id = String(appid);
+  if (state.savedIds.has(id)) {
+    state.savedIds.delete(id);
+    showToast(`Removed AppID ${id} from My List`);
+  } else {
+    state.savedIds.add(id);
+    showToast(`Saved AppID ${id} to My List`);
+  }
+  try {
+    localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify([...state.savedIds]));
+  } catch {}
+  syncSavedCount();
+  if (btn) {
+    const saved = state.savedIds.has(id);
+    btn.classList.toggle("saved", saved);
+    if (btn.dataset.fullLabel) btn.textContent = saved ? "★ SAVED IN MY LIST" : "☆ SAVE TO MY LIST";
+    else btn.textContent = saved ? "★" : "☆";
+  }
+  if (state.savedOnly) loadGames();
+}
+
+function renderSteamSignals(game) {
+  const wrap = el("div", "steam-signals-row");
+  if (game.review_label) {
+    const lc = game.review_label.toLowerCase();
+    const tone = lc.includes("negative") ? " negative" : lc.includes("mixed") ? " mixed" : "";
+    const pct = game.review_pct != null ? ` (${game.review_pct}%)` : "";
+    wrap.appendChild(el("span", `review-pill${tone}`, `${game.review_label}${pct}`));
+  }
+  const priceText = game.final_price || game.price;
+  if (priceText) {
+    const disc = game.discount_pct > 0 ? `-${game.discount_pct}% ` : "";
+    wrap.appendChild(el("span", "price-pill", `${disc}${priceText}`));
+  }
+  if (game.steam_deck === 3) {
+    wrap.appendChild(el("span", "deck-pill", "DECK VERIFIED"));
+  } else if (game.steam_deck === 2) {
+    wrap.appendChild(el("span", "deck-pill", "DECK PLAYABLE"));
+  }
+  return wrap;
+}
+
 function copyAppId(appid, btn) {
   navigator.clipboard.writeText(String(appid)).then(() => {
     showToast(`Copied AppID ${appid}`);
@@ -181,9 +245,11 @@ function syncUrl() {
     p.set("tab", "ranking");
     if (state.rankMode !== "players") p.set("rmode", state.rankMode);
   } else {
+    if (state.savedOnly) p.set("tab", "saved");
     if (state.q) p.set("q", state.q);
     if (state.genres.size) p.set("genres", [...state.genres].join(","));
     if (state.badges.size) p.set("badges", [...state.badges].join(","));
+    if (state.size) p.set("size", state.size);
     if (state.sort !== "newest") p.set("sort", state.sort);
     if (state.page > 1) p.set("page", String(state.page));
     if (state.view !== "grid") p.set("view", state.view);
@@ -195,11 +261,14 @@ function syncUrl() {
 
 function loadStateFromUrl() {
   const p = new URLSearchParams(window.location.search);
-  state.activeSection = p.get("tab") === "ranking" ? "ranking" : "catalog";
+  const tab = p.get("tab") || "";
+  state.activeSection = tab === "ranking" ? "ranking" : "catalog";
+  state.savedOnly = tab === "saved";
   state.rankMode = ["players", "downloads", "rising"].includes(p.get("rmode")) ? p.get("rmode") : "players";
   state.q = p.get("q") || "";
   if (p.get("genres")) state.genres = new Set(p.get("genres").split(",").filter(Boolean));
   if (p.get("badges")) state.badges = new Set(p.get("badges").split(",").filter(Boolean));
+  state.size = ["xs", "sm", "md", "lg"].includes(p.get("size")) ? p.get("size") : "";
   state.sort = p.get("sort") || "newest";
   state.page = Math.max(1, parseInt(p.get("page") || "1", 10) || 1);
   state.view = p.get("view") === "list" ? "list" : "grid";
@@ -211,9 +280,13 @@ function loadStateFromUrl() {
   document.getElementById("searchClearBtn").classList.toggle("visible", state.q.length > 0);
   document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === state.view));
   document.querySelectorAll(".rmode-btn").forEach((b) => b.classList.toggle("active", b.dataset.rmode === state.rankMode));
+  document.querySelectorAll(".size-filter-btn").forEach((b) => b.classList.toggle("active", b.dataset.size === state.size));
   if (state.activeSection === "ranking") {
     document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "ranking"));
+  } else if (state.savedOnly) {
+    document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "saved"));
   }
+  syncSavedCount();
 }
 
 async function fetchMeta() {
@@ -277,10 +350,13 @@ function syncSidebarActiveStates() {
   document.querySelectorAll(".genre-filter-btn").forEach((btn) => {
     btn.classList.toggle("active", state.genres.has(btn.dataset.genreId));
   });
-  document.querySelectorAll(".qgenre-btn").forEach((btn) => {
+  document.querySelectorAll(".qgenre-btn[data-genre]").forEach((btn) => {
     btn.classList.toggle("active", state.genres.has(btn.dataset.genre) && state.genres.size === 1);
   });
-  const filterTotal = state.badges.size + state.genres.size;
+  document.querySelectorAll(".size-filter-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.size === state.size);
+  });
+  const filterTotal = state.badges.size + state.genres.size + (state.size ? 1 : 0);
   const countBadge = document.getElementById("mobileFilterCount");
   if (countBadge) {
     countBadge.hidden = filterTotal === 0;
@@ -465,6 +541,21 @@ function renderSkeletons() {
 
 async function loadGames() {
   syncUrl();
+  const savedBanner = document.getElementById("savedBanner");
+  if (savedBanner) {
+    savedBanner.hidden = !state.savedOnly;
+    syncSavedCount();
+  }
+  if (state.savedOnly && state.savedIds.size === 0) {
+    state.lastItems = [];
+    document.getElementById("resultsCount").textContent = "0 saved games";
+    const grid = document.getElementById("catalogGrid");
+    grid.className = `catalog-grid view-${state.view}`;
+    grid.innerHTML = '<div class="results-toolbar">Your My List is empty. Click ☆ on any game card or detail view to save it here.</div>';
+    document.getElementById("paginationBar").innerHTML = "";
+    return;
+  }
+
   renderSkeletons();
   const params = new URLSearchParams({
     q: state.q,
@@ -472,11 +563,15 @@ async function loadGames() {
     search_appid: String(state.searchAppId),
     genres: [...state.genres].join(","),
     badges: [...state.badges].join(","),
+    size: state.size,
     hide_adult: String(state.adultMode === "hide"),
     sort: state.sort,
     page: String(state.page),
     limit: "20",
   });
+  if (state.savedOnly) {
+    params.set("appids", [...state.savedIds].join(","));
+  }
 
   const data = await apiFetchJson(`/api/games?${params.toString()}`);
   if (!data.ready) {
@@ -545,6 +640,8 @@ function buildGridCard(game, isBlurredAdult) {
   const body = el("div", "card-body");
   body.appendChild(el("h3", "card-title", game.name));
   body.appendChild(renderBadgeRow(game, false));
+  const sig = renderSteamSignals(game);
+  if (sig.childElementCount) body.appendChild(sig);
   body.appendChild(
     el("p", "card-desc", game.short_description || `Steam AppID ${game.appid} • ${game.genre_name}`)
   );
@@ -557,6 +654,15 @@ function buildGridCard(game, isBlurredAdult) {
 
   const footer = el("div", "card-footer");
   footer.appendChild(el("span", "", `${game.size_gb} • ↓ ${game.downloads.toLocaleString()}`));
+  const footerActions = el("div", "card-footer-actions");
+  const isSaved = state.savedIds.has(String(game.appid));
+  const saveBtn = el("button", "save-star-btn" + (isSaved ? " saved" : ""), isSaved ? "★" : "☆");
+  saveBtn.type = "button";
+  saveBtn.title = "Save to My List";
+  saveBtn.onclick = (e) => {
+    e.stopPropagation();
+    toggleSavedId(game.appid, saveBtn);
+  };
   const copyBtn = el("button", "appid-copy-btn", game.appid);
   copyBtn.type = "button";
   copyBtn.title = "Copy AppID";
@@ -564,7 +670,9 @@ function buildGridCard(game, isBlurredAdult) {
     e.stopPropagation();
     copyAppId(game.appid, copyBtn);
   };
-  footer.appendChild(copyBtn);
+  footerActions.appendChild(saveBtn);
+  footerActions.appendChild(copyBtn);
+  footer.appendChild(footerActions);
   body.appendChild(footer);
 
   card.appendChild(artWrap);
@@ -594,6 +702,8 @@ function buildListRow(game, isBlurredAdult) {
   titleLine.appendChild(el("span", "genre-pill", game.genre_name));
   center.appendChild(titleLine);
   center.appendChild(renderBadgeRow(game, true));
+  const sig = renderSteamSignals(game);
+  if (sig.childElementCount) center.appendChild(sig);
   center.appendChild(el("p", "card-desc", game.short_description || `Steam AppID ${game.appid}`));
   if (game.tags?.length) {
     const tags = el("div", "tags-row");
@@ -830,6 +940,15 @@ async function openDetailModal(appid) {
   (game.tags || []).forEach((tg) => genreTags.appendChild(el("span", "tag-chip", tg)));
   sideCard.appendChild(genreTags);
 
+  const modalSig = renderSteamSignals(game);
+  if (modalSig.childElementCount) sideCard.appendChild(modalSig);
+
+  if (details.categories?.length) {
+    const catsWrap = el("div", "tags-row");
+    details.categories.slice(0, 6).forEach((ct) => catsWrap.appendChild(el("span", "tag-chip", ct)));
+    sideCard.appendChild(catsWrap);
+  }
+
   const kvRows = [
     ["AppID", game.appid],
     ["Lua Manifest", game.st_file],
@@ -837,6 +956,7 @@ async function openDetailModal(appid) {
     ["Downloads", game.downloads.toLocaleString()],
     ["Added On", game.added_on || "—"],
     ["Release Date", details.release_date || "—"],
+    ["Platforms", (game.platforms || []).join(" / ") || "WIN"],
     ["Developer", (details.developers || game.developers || []).join(", ") || "—"],
     ["Publisher", (details.publishers || game.publishers || []).join(", ") || "—"],
   ];
@@ -854,6 +974,17 @@ async function openDetailModal(appid) {
   copyBtn.onclick = () => copyAppId(game.appid, copyBtn);
   sideCard.appendChild(copyBtn);
 
+  const isSavedModal = state.savedIds.has(String(game.appid));
+  const saveModalBtn = el(
+    "button",
+    "cyber-btn cyber-btn-secondary" + (isSavedModal ? " saved" : ""),
+    isSavedModal ? "★ SAVED IN MY LIST" : "☆ SAVE TO MY LIST"
+  );
+  saveModalBtn.type = "button";
+  saveModalBtn.dataset.fullLabel = "1";
+  saveModalBtn.onclick = () => toggleSavedId(game.appid, saveModalBtn);
+  sideCard.appendChild(saveModalBtn);
+
   const steamLink = el("a", "cyber-btn cyber-btn-secondary", "OPEN ON STEAM STORE ↗");
   steamLink.href = `https://store.steampowered.com/app/${encodeURIComponent(game.appid)}/`;
   steamLink.target = "_blank";
@@ -864,6 +995,25 @@ async function openDetailModal(appid) {
   grid.appendChild(leftCol);
   grid.appendChild(rightCol);
   body.appendChild(grid);
+
+  if (game.related?.length) {
+    const relSec = el("div", "modal-related-section");
+    relSec.appendChild(el("div", "modal-section-title", `MORE LIKE THIS (${game.genre_name})`));
+    const relGrid = el("div", "modal-related-grid");
+    for (const rel of game.related) {
+      const rc = el("div", "related-card");
+      const rImg = el("img");
+      rImg.alt = rel.name;
+      rImg.loading = "lazy";
+      attachImageWithFallback(rImg, rel, true);
+      rc.appendChild(rImg);
+      rc.appendChild(el("div", "related-card-info", rel.name));
+      rc.onclick = () => openDetailModal(rel.appid);
+      relGrid.appendChild(rc);
+    }
+    relSec.appendChild(relGrid);
+    body.appendChild(relSec);
+  }
 }
 
 function closeDetailModal() {
@@ -1103,15 +1253,45 @@ function wireEvents() {
   });
 
   // Quick genres subnav
-  document.querySelectorAll(".qgenre-btn").forEach((btn) => {
+  document.querySelectorAll(".qgenre-btn[data-genre]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (state.activeSection === "ranking") {
         document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === "all"));
         showSection("catalog");
       }
+      state.savedOnly = false;
       const gid = btn.dataset.genre;
       if (state.genres.size === 1 && state.genres.has(gid)) state.genres.clear();
       else state.genres = new Set([gid]);
+      state.page = 1;
+      syncSidebarActiveStates();
+      loadGames();
+    });
+  });
+
+  // Random pick button
+  const randomBtn = document.getElementById("randomPickBtn");
+  if (randomBtn) {
+    randomBtn.addEventListener("click", async () => {
+      const params = new URLSearchParams({
+        genres: [...state.genres].join(","),
+        badges: [...state.badges].join(","),
+        size: state.size,
+        hide_adult: String(state.adultMode === "hide"),
+      });
+      try {
+        const pick = await apiFetchJson(`/api/random?${params.toString()}`);
+        if (pick?.appid) openDetailModal(pick.appid);
+      } catch {
+        showToast("No matching title available");
+      }
+    });
+  }
+
+  // Size filters
+  document.querySelectorAll(".size-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.size = btn.dataset.size;
       state.page = 1;
       syncSidebarActiveStates();
       loadGames();
@@ -1125,12 +1305,15 @@ function wireEvents() {
       btn.classList.add("active");
       const preset = btn.dataset.preset;
       if (preset === "ranking") {
+        state.savedOnly = false;
         showSection("ranking");
         return;
       }
       showSection("catalog");
+      state.savedOnly = preset === "saved";
       state.badges.clear();
       state.genres.clear();
+      state.size = "";
       state.sort = "newest";
       if (preset === "new") state.badges.add("new");
       else if (preset === "popular") state.sort = "downloads";
@@ -1144,6 +1327,26 @@ function wireEvents() {
       loadGames();
     });
   });
+
+  // Saved list actions
+  const copyAllSaved = document.getElementById("copyAllSavedBtn");
+  if (copyAllSaved) {
+    copyAllSaved.addEventListener("click", () => {
+      if (!state.savedIds.size) return;
+      const text = [...state.savedIds].join(", ");
+      navigator.clipboard.writeText(text).then(() => showToast(`Copied ${state.savedIds.size} AppIDs`));
+    });
+  }
+  const clearSavedBtn = document.getElementById("clearSavedBtn");
+  if (clearSavedBtn) {
+    clearSavedBtn.addEventListener("click", () => {
+      state.savedIds.clear();
+      localStorage.removeItem(SAVED_STORAGE_KEY);
+      syncSavedCount();
+      if (state.savedOnly) loadGames();
+      else renderCatalogItems(state.lastItems);
+    });
+  }
 
   // Ranking mode tabs & manual refresh
   document.querySelectorAll(".rmode-btn").forEach((btn) => {
@@ -1163,6 +1366,8 @@ function wireEvents() {
     state.q = "";
     state.genres.clear();
     state.badges.clear();
+    state.size = "";
+    state.savedOnly = false;
     state.sort = "newest";
     state.page = 1;
     searchInput.value = "";
