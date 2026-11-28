@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js" defer></script>
 </head>
 <body>
   <div class="cyber-grid-bg" aria-hidden="true"></div>
@@ -105,7 +106,10 @@
       <aside class="filter-sidebar" id="filterSidebar">
         <div class="sidebar-top-row">
           <span class="sidebar-title">FILTER MATRIX</span>
-          <button type="button" id="clearAllFilters" class="clear-filters-btn">RESET</button>
+          <div class="sidebar-top-actions">
+            <button type="button" id="clearAllFilters" class="clear-filters-btn">RESET</button>
+            <button type="button" id="sidebarDoneBtn" class="sidebar-done-btn">DONE</button>
+          </div>
         </div>
 
         <div class="filter-group">
@@ -161,6 +165,10 @@
       <main class="catalog-main">
         <div class="results-toolbar">
           <div class="results-status">
+            <button type="button" id="mobileToolbarFilterBtn" class="mobile-toolbar-filter-btn">
+              <span>FILTERS</span>
+              <span class="mobile-filter-count" id="mobileFilterCount" hidden>0</span>
+            </button>
             <span id="resultsCount">Initializing catalog...</span>
             <div class="active-chips" id="activeChips"></div>
           </div>

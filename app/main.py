@@ -67,6 +67,7 @@ def _merge_card_payload(entry: dict[str, Any], meta: dict[str, Any]) -> dict[str
         "publishers": meta.get("publishers") or [],
         "tags": meta.get("tags") or [],
         "screenshots": meta.get("screenshots") or [],
+        "trailers": meta.get("trailers") or [],
         "release_ts": meta.get("release_ts"),
     }
 
@@ -112,7 +113,7 @@ async def list_games(
     hide_adult: bool = Query(default=False),
     sort: str = Query(default="newest"),
     page: int = Query(default=1, ge=1),
-    limit: int = Query(default=24, ge=1, le=48),
+    limit: int = Query(default=20, ge=1, le=60),
 ) -> dict[str, Any]:
     genre_list = [g.strip() for g in genres.split(",") if g.strip()] if genres else None
     badge_list = [b.strip() for b in badges.split(",") if b.strip()] if badges else None

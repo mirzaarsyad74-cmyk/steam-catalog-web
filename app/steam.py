@@ -16,6 +16,7 @@ from urllib.parse import quote
 import httpx
 
 STEAM_ASSET_BASE = "https://shared.fastly.steamstatic.com/store_item_assets/"
+STEAM_TRAILER_BASE = "https://video.akamai.steamstatic.com/store_trailers/"
 STEAM_GET_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1"
 STEAM_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 STEAM_POPULAR_TAGS_URL = "https://store.steampowered.com/tagdata/populartags/english"
@@ -128,6 +129,7 @@ def fallback_steam_meta(appid: str) -> dict[str, Any]:
         "publishers": [],
         "release_ts": None,
         "screenshots": [],
+        "trailers": [],
         "tags": [],
         "steam_genres": [],
         "found": False,
@@ -223,7 +225,7 @@ class SteamStoreClient:
                     data = json.loads(row[0])
                     ttl = META_TTL_OK if data.get("found") else META_TTL_MISS
                     expires_at = int(row[1]) + ttl
-                    if expires_at > now:
+                    if expires_at > now and "trailers" in data:
                         hits[appid] = data
                         self._put_lru(appid, expires_at, data)
                         continue
@@ -274,6 +276,38 @@ class SteamStoreClient:
                 if name:
                     tags.append(name)
 
+        trailers: list[dict[str, Any]] = []
+        for h in ((item.get("trailers") or {}).get("highlights") or [])[:4]:
+            if not isinstance(h, dict):
+                continue
+            t_fmt = h.get("trailer_url_format") or ""
+            q_suffix = f"?{t_fmt.split('?', 1)[1]}" if "?" in t_fmt else ""
+            poster = _resolve_asset_url(
+                t_fmt, h.get("screenshot_medium") or h.get("screenshot_small") or h.get("screenshot_full")
+            )
+            hls_path = next(
+                (a.get("cdn_path") for a in (h.get("adaptive_trailers") or []) if a.get("encoding") == "hls_h264" and a.get("cdn_path")),
+                None,
+            )
+            micro_mp4 = next(
+                (m.get("filename") for m in (h.get("microtrailer") or []) if m.get("type") == "video/mp4" and m.get("filename")),
+                None,
+            )
+            micro_webm = next(
+                (m.get("filename") for m in (h.get("microtrailer") or []) if m.get("type") == "video/webm" and m.get("filename")),
+                None,
+            )
+            if hls_path or micro_mp4 or micro_webm:
+                trailers.append(
+                    {
+                        "name": h.get("trailer_name") or "Trailer",
+                        "thumbnail": poster or header_url,
+                        "hls_url": f"{STEAM_TRAILER_BASE}{hls_path}{q_suffix}" if hls_path else None,
+                        "microtrailer_mp4": f"{STEAM_TRAILER_BASE}{micro_mp4}{q_suffix}" if micro_mp4 else None,
+                        "microtrailer_webm": f"{STEAM_TRAILER_BASE}{micro_webm}{q_suffix}" if micro_webm else None,
+                    }
+                )
+
         return {
             "appid": appid,
             "steam_name": item.get("name") or "",
@@ -285,6 +319,7 @@ class SteamStoreClient:
             "publishers": [p["name"] for p in (basic.get("publishers") or []) if p.get("name")],
             "release_ts": (item.get("release") or {}).get("steam_release_date"),
             "screenshots": screenshots,
+            "trailers": trailers,
             "tags": tags,
             "steam_genres": [],
             "found": True,
@@ -335,6 +370,7 @@ class SteamStoreClient:
                         "include_basic_info": True,
                         "include_release": True,
                         "include_screenshots": True,
+                        "include_trailers": True,
                         "include_tag_count": 8,
                     },
                 }
@@ -380,7 +416,7 @@ class SteamStoreClient:
         if row:
             data = json.loads(row[0])
             ttl = META_TTL_OK if data.get("found") else META_TTL_MISS
-            if int(row[1]) + ttl > now:
+            if int(row[1]) + ttl > now and (not data.get("found") or "movies" in data):
                 return data
 
         if appid in self._inflight_details:
@@ -418,6 +454,17 @@ class SteamStoreClient:
                         {"thumb": s.get("path_thumbnail"), "full": s.get("path_full")}
                         for s in (d.get("screenshots") or [])[:12]
                         if s.get("path_full")
+                    ],
+                    "movies": [
+                        {
+                            "id": m.get("id"),
+                            "name": m.get("name") or "Trailer",
+                            "thumbnail": m.get("thumbnail") or "",
+                            "hls_url": m.get("hls_h264") or "",
+                            "highlight": bool(m.get("highlight")),
+                        }
+                        for m in (d.get("movies") or [])[:6]
+                        if m.get("hls_h264")
                     ],
                     "pc_minimum": sanitize_steam_html(pc_req.get("minimum")),
                     "pc_recommended": sanitize_steam_html(pc_req.get("recommended")),

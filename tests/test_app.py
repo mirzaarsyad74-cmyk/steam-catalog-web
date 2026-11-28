@@ -4,7 +4,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.catalog import CatalogStore, normalize_entry
-from app.steam import STEAM_GENRES, sanitize_steam_html
+from app.steam import STEAM_GENRES, SteamStoreClient, sanitize_steam_html
 
 
 def test_normalize_badges_and_genres() -> None:
@@ -83,9 +83,39 @@ def test_steam_genres_taxonomy() -> None:
     assert "1" in STEAM_GENRES and STEAM_GENRES["1"][1] == "core"
 
 
+def test_parse_browse_trailers() -> None:
+    client = SteamStoreClient(db_path=os.path.join(os.environ.get("TEMP", "/tmp"), "test_steam_cache.db"))
+    try:
+        parsed = client._parse_browse_item({
+            "appid": 2483190,
+            "name": "Forza Horizon 6",
+            "assets": {"asset_url_format": "steam/apps/2483190/${FILENAME}?t=1", "header": "h/header.jpg"},
+            "trailers": {
+                "highlights": [
+                    {
+                        "trailer_name": "Launch Trailer",
+                        "trailer_url_format": "steam/apps/${FILENAME}?t=123",
+                        "screenshot_medium": "999/movie.jpg",
+                        "microtrailer": [{"filename": "2483190/1/micro.mp4", "type": "video/mp4"}],
+                        "adaptive_trailers": [{"cdn_path": "2483190/1/hls_264_master.m3u8", "encoding": "hls_h264"}],
+                    }
+                ]
+            },
+        })
+        assert len(parsed["trailers"]) == 1
+        tr = parsed["trailers"][0]
+        assert tr["name"] == "Launch Trailer"
+        assert tr["hls_url"].endswith("hls_264_master.m3u8?t=123")
+        assert tr["microtrailer_mp4"].endswith("micro.mp4?t=123")
+    finally:
+        import asyncio
+        asyncio.run(client.close())
+
+
 if __name__ == "__main__":
     test_normalize_badges_and_genres()
     test_sanitize_steam_html()
     test_catalog_query_filters()
     test_steam_genres_taxonomy()
+    test_parse_browse_trailers()
     print("All unit tests passed!")

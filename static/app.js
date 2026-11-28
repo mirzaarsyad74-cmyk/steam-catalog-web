@@ -33,7 +33,50 @@ const state = {
   heroIndex: 0,
   heroTimer: null,
   lastItems: [],
+  activeHls: null,
 };
+
+function destroyActiveHls() {
+  if (state.activeHls) {
+    state.activeHls.destroy();
+    state.activeHls = null;
+  }
+}
+
+function attachVideoStream(videoEl, trailer, autoplay = false) {
+  destroyActiveHls();
+  const hlsUrl = trailer.hls_url || "";
+  const fallbackMp4 = trailer.microtrailer_mp4 || trailer.microtrailer_webm || "";
+
+  const tryStart = () => {
+    if (autoplay) videoEl.play().catch(() => {});
+  };
+
+  if (hlsUrl && videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+    videoEl.src = hlsUrl;
+    tryStart();
+    return;
+  }
+  if (hlsUrl && window.Hls && window.Hls.isSupported()) {
+    const hls = new window.Hls({ maxBufferLength: 20 });
+    state.activeHls = hls;
+    hls.on(window.Hls.Events.ERROR, (_, data) => {
+      if (data.fatal && fallbackMp4) {
+        destroyActiveHls();
+        videoEl.src = fallbackMp4;
+        tryStart();
+      }
+    });
+    hls.loadSource(hlsUrl);
+    hls.attachMedia(videoEl);
+    hls.on(window.Hls.Events.MANIFEST_PARSED, tryStart);
+    return;
+  }
+  if (fallbackMp4) {
+    videoEl.src = fallbackMp4;
+    tryStart();
+  }
+}
 
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -221,6 +264,12 @@ function syncSidebarActiveStates() {
   document.querySelectorAll(".qgenre-btn").forEach((btn) => {
     btn.classList.toggle("active", state.genres.has(btn.dataset.genre) && state.genres.size === 1);
   });
+  const filterTotal = state.badges.size + state.genres.size;
+  const countBadge = document.getElementById("mobileFilterCount");
+  if (countBadge) {
+    countBadge.hidden = filterTotal === 0;
+    countBadge.textContent = String(filterTotal);
+  }
   renderActiveChips();
 }
 
@@ -337,11 +386,46 @@ function renderHero(index) {
   inspectBtn.type = "button";
   inspectBtn.onclick = () => openDetailModal(game.appid);
 
+  actions.appendChild(inspectBtn);
+
+  const heroTrailer = game.trailers?.[0];
+  if (heroTrailer && (heroTrailer.microtrailer_mp4 || heroTrailer.hls_url)) {
+    let previewVideo = null;
+    const trailerBtn = el("button", "cyber-btn cyber-btn-secondary", "▶ PREVIEW TRAILER");
+    trailerBtn.type = "button";
+    trailerBtn.onclick = () => {
+      if (previewVideo) {
+        previewVideo.remove();
+        previewVideo = null;
+        mainImg.style.display = "";
+        trailerBtn.textContent = "▶ PREVIEW TRAILER";
+        startHeroRotation();
+        return;
+      }
+      clearInterval(state.heroTimer);
+      previewVideo = el("video", "hero-main-img");
+      previewVideo.muted = true;
+      previewVideo.loop = true;
+      previewVideo.playsInline = true;
+      previewVideo.controls = true;
+      previewVideo.poster = heroTrailer.thumbnail || game.header_url || "";
+      previewVideo.src = heroTrailer.microtrailer_mp4 || heroTrailer.microtrailer_webm || "";
+      if (!previewVideo.src && heroTrailer.hls_url) {
+        attachVideoStream(previewVideo, heroTrailer, true);
+      } else {
+        previewVideo.play().catch(() => {});
+      }
+      previewVideo.onclick = (e) => e.stopPropagation();
+      mainImg.style.display = "none";
+      media.insertBefore(previewVideo, media.firstChild);
+      trailerBtn.textContent = "■ STOP PREVIEW";
+    };
+    actions.appendChild(trailerBtn);
+  }
+
   const copyBtn = el("button", "cyber-btn cyber-btn-secondary", `COPY APPID: ${game.appid}`);
   copyBtn.type = "button";
   copyBtn.onclick = () => copyAppId(game.appid, copyBtn);
-
-  actions.appendChild(inspectBtn);
   actions.appendChild(copyBtn);
 
   info.appendChild(topBlock);
@@ -375,7 +459,7 @@ async function loadGames() {
     hide_adult: String(state.adultMode === "hide"),
     sort: state.sort,
     page: String(state.page),
-    limit: "24",
+    limit: "20",
   });
 
   const data = await apiFetchJson(`/api/games?${params.toString()}`);
@@ -434,7 +518,12 @@ function buildGridCard(game, isBlurredAdult) {
 
   const overlay = el("div", "card-top-overlay");
   overlay.appendChild(el("span", "genre-pill", game.genre_name));
-  if (game.new) overlay.appendChild(el("span", "cyber-badge badge-new", "NEW"));
+  const topRight = el("div", "");
+  topRight.style.display = "flex";
+  topRight.style.gap = "4px";
+  if (game.trailers?.length) topRight.appendChild(el("span", "trailer-chip", "▶ TRAILER"));
+  if (game.new) topRight.appendChild(el("span", "cyber-badge badge-new", "NEW"));
+  if (topRight.childElementCount) overlay.appendChild(topRight);
   artWrap.appendChild(overlay);
 
   const body = el("div", "card-body");
@@ -596,28 +685,91 @@ async function openDetailModal(appid) {
   const leftCol = el("div");
 
   const shots = details.screenshots?.length
-    ? details.screenshots.map((s) => ({ thumb: s.thumb || s.full, full: s.full }))
-    : (game.screenshots || []).map((u) => ({ thumb: u, full: u }));
+    ? details.screenshots.map((s) => ({ type: "image", thumb: s.thumb || s.full, full: s.full }))
+    : (game.screenshots || []).map((u) => ({ type: "image", thumb: u, full: u }));
 
-  if (shots.length) {
-    const mainShot = el("img", "modal-shot-main");
-    mainShot.src = shots[0].full;
-    mainShot.alt = `${game.name} screenshot`;
-    leftCol.appendChild(mainShot);
+  // Merge Steam HLS trailers (appdetails movies + GetItems trailers)
+  const movies = [];
+  const seenTrailers = new Set();
+  const microFallback = game.trailers?.[0]?.microtrailer_mp4 || game.trailers?.[0]?.microtrailer_webm || "";
+  for (const m of details.movies || []) {
+    if (!m.hls_url || seenTrailers.has(m.name)) continue;
+    seenTrailers.add(m.name);
+    movies.push({
+      type: "video",
+      name: m.name || "Trailer",
+      thumb: m.thumbnail || game.header_url || FALLBACK_SVG,
+      hls_url: m.hls_url,
+      microtrailer_mp4: microFallback,
+    });
+  }
+  for (const t of game.trailers || []) {
+    const key = t.name || t.hls_url || t.microtrailer_mp4;
+    if (!key || seenTrailers.has(t.name)) continue;
+    seenTrailers.add(t.name);
+    movies.push({
+      type: "video",
+      name: t.name || "Trailer",
+      thumb: t.thumbnail || game.header_url || FALLBACK_SVG,
+      hls_url: t.hls_url || "",
+      microtrailer_mp4: t.microtrailer_mp4 || "",
+      microtrailer_webm: t.microtrailer_webm || "",
+    });
+  }
+
+  const mediaItems = [...movies, ...shots];
+  if (mediaItems.length) {
+    const stageBox = el("div", "");
+    leftCol.appendChild(stageBox);
 
     const strip = el("div", "modal-shot-strip");
-    shots.forEach((s, idx) => {
-      const th = el("img", "modal-shot-thumb" + (idx === 0 ? " active" : ""));
-      th.src = s.thumb;
-      th.alt = `Screenshot ${idx + 1}`;
-      th.onclick = () => {
-        mainShot.src = s.full;
-        strip.querySelectorAll(".modal-shot-thumb").forEach((n) => n.classList.remove("active"));
-        th.classList.add("active");
-      };
-      strip.appendChild(th);
+    const renderStageMedia = (idx) => {
+      destroyActiveHls();
+      stageBox.innerHTML = "";
+      const item = mediaItems[idx];
+      strip.querySelectorAll(".modal-shot-thumb-wrap").forEach((n, i) => {
+        n.classList.toggle("active", i === idx);
+      });
+
+      if (item.type === "video") {
+        const vWrap = el("div", "modal-video-wrap");
+        const video = el("video", "modal-video");
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.poster = item.thumb;
+        vWrap.appendChild(video);
+        stageBox.appendChild(vWrap);
+
+        const cap = el("div", "trailer-caption-bar");
+        cap.appendChild(el("span", "", `▶ ${item.name}`));
+        cap.appendChild(el("span", "", item.hls_url ? "STEAM HLS STREAM" : "PREVIEW CLIP"));
+        stageBox.appendChild(cap);
+
+        attachVideoStream(video, item, idx > 0);
+      } else {
+        const mainShot = el("img", "modal-shot-main");
+        mainShot.src = item.full;
+        mainShot.alt = `${game.name} screenshot`;
+        stageBox.appendChild(mainShot);
+      }
+    };
+
+    mediaItems.forEach((m, idx) => {
+      const wrap = el("div", "modal-shot-thumb-wrap" + (idx === 0 ? " active" : ""));
+      const th = el("img", "modal-shot-thumb");
+      th.src = m.thumb;
+      th.alt = m.type === "video" ? `Trailer: ${m.name}` : `Screenshot ${idx + 1}`;
+      wrap.appendChild(th);
+      if (m.type === "video") {
+        wrap.appendChild(el("div", "thumb-play-badge", "▶"));
+      }
+      wrap.onclick = () => renderStageMedia(idx);
+      strip.appendChild(wrap);
     });
+
     leftCol.appendChild(strip);
+    renderStageMedia(0);
   }
 
   leftCol.appendChild(el("div", "modal-section-title", "ABOUT THIS GAME (STEAM)"));
@@ -699,7 +851,12 @@ async function openDetailModal(appid) {
 }
 
 function closeDetailModal() {
+  destroyActiveHls();
   const modal = document.getElementById("detailModal");
+  modal.querySelectorAll("video").forEach((v) => {
+    v.pause();
+    v.removeAttribute("src");
+  });
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
 }
@@ -852,14 +1009,19 @@ function wireEvents() {
   // Mobile sidebar drawer
   const sidebar = document.getElementById("filterSidebar");
   const backdrop = document.getElementById("sidebarBackdrop");
+  const openDrawer = () => {
+    sidebar.classList.add("open");
+    backdrop.classList.add("open");
+  };
   const closeDrawer = () => {
     sidebar.classList.remove("open");
     backdrop.classList.remove("open");
   };
-  document.getElementById("mobileFilterBtn").addEventListener("click", () => {
-    sidebar.classList.add("open");
-    backdrop.classList.add("open");
-  });
+  document.getElementById("mobileFilterBtn").addEventListener("click", openDrawer);
+  const toolbarFilterBtn = document.getElementById("mobileToolbarFilterBtn");
+  if (toolbarFilterBtn) toolbarFilterBtn.addEventListener("click", openDrawer);
+  const doneBtn = document.getElementById("sidebarDoneBtn");
+  if (doneBtn) doneBtn.addEventListener("click", closeDrawer);
   backdrop.addEventListener("click", closeDrawer);
 
   // Modal close

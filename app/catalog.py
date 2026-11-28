@@ -178,7 +178,7 @@ class CatalogStore:
             filtered.sort(key=lambda x: x["added_on"], reverse=True)
 
         total = len(filtered)
-        limit = max(1, min(limit, 48))
+        limit = max(1, min(limit, 60))
         total_pages = max(1, (total + limit - 1) // limit)
         page = max(1, min(page, total_pages))
         start = (page - 1) * limit
