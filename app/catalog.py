@@ -96,8 +96,11 @@ class CatalogStore:
 
     async def _refresh_loop(self) -> None:
         while True:
-            await self.refresh_once()
-            await asyncio.sleep(REFRESH_SECONDS)
+            ok = await self.refresh_once()
+            if ok:
+                await asyncio.sleep(REFRESH_SECONDS)
+            else:
+                await asyncio.sleep(5 if not self.ready else 60)
 
     async def refresh_if_stale(self, max_age: int = 60) -> bool:
         if self.ready and (time.time() - self.last_refresh_ts) < max_age:
@@ -109,11 +112,14 @@ class CatalogStore:
 
     async def refresh_once(self) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=10.0)) as client:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(45.0, connect=15.0), follow_redirects=True
+            ) as client:
                 resp = await client.get(SOURCE_API_URL, headers={"User-Agent": "Mozilla/5.0"})
                 resp.raise_for_status()
                 raw_list = resp.json()
             if not isinstance(raw_list, list) or not raw_list:
+                print("[catalog] upstream returned empty/non-list", flush=True)
                 return False
 
             items: list[dict[str, Any]] = []
@@ -145,8 +151,10 @@ class CatalogStore:
             self.badge_counts = dict(badges)
             self.last_refresh_ts = time.time()
             self.ready = True
+            print(f"[catalog] synced {len(items)} items", flush=True)
             return True
-        except Exception:
+        except Exception as exc:
+            print(f"[catalog] refresh failed: {exc!r}", flush=True)
             return False
 
     def _filter_items(

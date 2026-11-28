@@ -239,6 +239,8 @@ async def random_game(
 
 @app.get("/api/games/{appid}")
 async def game_detail(appid: str) -> dict[str, Any]:
+    if not catalog.ready:
+        raise HTTPException(status_code=503, detail="Catalog syncing, retry shortly")
     entry = catalog.by_appid.get(appid)
     if not entry:
         raise HTTPException(status_code=404, detail="Game not found in catalog")
