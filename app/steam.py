@@ -239,7 +239,7 @@ class SteamStoreClient:
                     data = json.loads(row[0])
                     ttl = META_TTL_OK if data.get("found") else META_TTL_MISS
                     expires_at = int(row[1]) + ttl
-                    if expires_at > now and "trailers" in data and "review_label" in data:
+                    if expires_at > now and "trailers" in data and data.get("currency") == "MY":
                         hits[appid] = data
                         self._put_lru(appid, expires_at, data)
                         continue
@@ -361,6 +361,7 @@ class SteamStoreClient:
             "discount_pct": int(bpo.get("discount_pct") or 0),
             "steam_deck": int(plats.get("steam_deck_compat_category") or 0),
             "platforms": platform_list,
+            "currency": "MY",
             "found": True,
         }
 
@@ -403,7 +404,7 @@ class SteamStoreClient:
                 chunk = appids[i : i + 48]
                 payload = {
                     "ids": [{"appid": int(a)} for a in chunk],
-                    "context": {"language": "english", "country_code": "US"},
+                    "context": {"language": "english", "country_code": "MY"},
                     "data_request": {
                         "include_assets": True,
                         "include_basic_info": True,
@@ -457,7 +458,7 @@ class SteamStoreClient:
         if row:
             data = json.loads(row[0])
             ttl = META_TTL_OK if data.get("found") else META_TTL_MISS
-            if int(row[1]) + ttl > now and (not data.get("found") or "movies" in data):
+            if int(row[1]) + ttl > now and (not data.get("found") or ("movies" in data and data.get("currency") == "MY")):
                 return data
 
         if appid in self._inflight_details:
@@ -467,7 +468,7 @@ class SteamStoreClient:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._inflight_details[appid] = fut
         try:
-            resp = await self._http.get(STEAM_APPDETAILS_URL, params={"appids": appid, "l": "english"})
+            resp = await self._http.get(STEAM_APPDETAILS_URL, params={"appids": appid, "l": "english", "cc": "MY"})
             resp.raise_for_status()
             raw_entry = resp.json().get(appid) or {}
             if not raw_entry.get("success") or not isinstance(raw_entry.get("data"), dict):
@@ -477,6 +478,7 @@ class SteamStoreClient:
                 pc_req = d.get("pc_requirements") if isinstance(d.get("pc_requirements"), dict) else {}
                 result = {
                     "appid": appid,
+                    "currency": "MY",
                     "found": True,
                     "name": d.get("name") or "",
                     "type": d.get("type") or "",
