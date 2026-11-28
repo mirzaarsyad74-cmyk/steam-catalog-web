@@ -5,7 +5,7 @@ const FALLBACK_SVG =
       '<rect width="400" height="600" fill="#0b111e"/>' +
       '<rect x="16" y="16" width="368" height="568" fill="none" stroke="#00f0ff" stroke-opacity="0.35" stroke-width="2"/>' +
       '<text x="200" y="295" text-anchor="middle" fill="#00f0ff" font-family="monospace" font-size="20">NO STEAM ART</text>' +
-      '<text x="200" y="325" text-anchor="middle" fill="#64748b" font-family="monospace" font-size="13">CYBERSTEAM VAULT</text>' +
+      '<text x="200" y="325" text-anchor="middle" fill="#64748b" font-family="monospace" font-size="13">STEAM CATALOG</text>' +
     "</svg>"
   );
 

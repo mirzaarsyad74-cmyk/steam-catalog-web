@@ -343,7 +343,7 @@ html, body {
 
 .hero-card {
   display: grid;
-  grid-template-columns: 1.55fr 1fr;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
   min-height: 330px;
 }
 
@@ -352,14 +352,20 @@ html, body {
   background: #05080f;
   overflow: hidden;
   cursor: pointer;
+  min-width: 0;
 }
 .hero-main-img {
   width: 100%;
+  max-width: 100%;
   height: 100%;
   min-height: 330px;
   max-height: 380px;
   object-fit: cover;
   display: block;
+}
+video.hero-main-img {
+  object-fit: contain;
+  background: #000;
 }
 .hero-media-overlay {
   position: absolute;
@@ -369,6 +375,7 @@ html, body {
 }
 
 .hero-info {
+  min-width: 0;
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
@@ -441,10 +448,11 @@ html, body {
 /* Two-Column Steam Store Catalog Layout */
 .catalog-layout {
   display: grid;
-  grid-template-columns: 270px 1fr;
+  grid-template-columns: 270px minmax(0, 1fr);
   gap: 22px;
   align-items: start;
 }
+.catalog-main { min-width: 0; }
 
 .filter-sidebar {
   background: rgba(13, 18, 29, 0.92);
@@ -888,6 +896,7 @@ html, body {
   border: 1px solid var(--border-strong);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
   margin: auto 0;
+  overflow: hidden;
 }
 
 .modal-close {
@@ -925,21 +934,26 @@ html, body {
 
 .modal-grid {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: 24px;
   padding: 20px 24px 28px;
 }
+.modal-grid > * {
+  min-width: 0;
+  max-width: 100%;
+}
 
-.modal-shot-main { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border: 1px solid var(--border-subtle); background: #05070c; display: block; }
+.modal-shot-main { width: 100%; max-width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border: 1px solid var(--border-subtle); background: #05070c; display: block; }
 .modal-video-wrap {
   position: relative;
   width: 100%;
+  max-width: 100%;
   aspect-ratio: 16 / 9;
   background: #03050a;
   border: 1px solid var(--border-strong);
   overflow: hidden;
 }
-.modal-video { width: 100%; height: 100%; display: block; background: #000; }
+.modal-video { width: 100%; height: 100%; max-width: 100%; max-height: 100%; display: block; object-fit: contain; background: #000; }
 .trailer-caption-bar {
   display: flex;
   align-items: center;
@@ -956,6 +970,8 @@ html, body {
 .modal-shot-strip {
   display: flex;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
   margin-top: 8px;
   overflow-x: auto;
   padding-bottom: 4px;
@@ -1086,6 +1102,7 @@ html, body {
   }
   .header-left {
     width: 100%;
+    min-height: 34px;
     flex-wrap: wrap;
     gap: 10px;
   }
