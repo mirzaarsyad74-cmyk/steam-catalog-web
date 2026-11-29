@@ -53,6 +53,37 @@ const state = {
   rankCountdown: 20,
 };
 
+const showcase = {
+  active: false,
+  playing: true,
+  pausedByModal: false,
+  scrollSpeedPx: 44,
+  seed: Math.floor(Math.random() * 2147483647) + 1,
+  page: 0,
+  totalPages: 1,
+  total: 0,
+  limit: 40,
+  q: "",
+  badges: new Set(),
+  loadedItems: [],
+  loadedIds: new Set(),
+  gridEl: null,
+  footerEl: null,
+  loadingMore: false,
+  retryAfter: 0,
+  rafId: null,
+  lastFrameTs: 0,
+  scrollY: 0,
+  userScrollPauseUntil: 0,
+  bottomPauseUntil: 0,
+  ambientSampleAt: 0,
+  searchCollapseTimer: null,
+  searchDebounce: null,
+  fetchSeq: 0,
+};
+
+let catalogSearchDebounce = null;
+
 function destroyActiveHls() {
   if (state.activeHls) {
     state.activeHls.destroy();
@@ -135,6 +166,7 @@ function showToast(msg) {
 
 function attachImageWithFallback(img, game, preferHeader = false) {
   const appid = game.appid;
+  const isBrokenPortrait = (u) => /\/portrait\.png(\?|$)/i.test(String(u || ""));
   const candidates = preferHeader
     ? [
         game.header_url,
@@ -143,7 +175,7 @@ function attachImageWithFallback(img, game, preferHeader = false) {
         FALLBACK_SVG,
       ]
     : [
-        game.cover_url,
+        isBrokenPortrait(game.cover_url) ? null : game.cover_url,
         `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/library_600x900_2x.jpg`,
         game.header_url,
         `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/header.jpg`,
@@ -152,6 +184,13 @@ function attachImageWithFallback(img, game, preferHeader = false) {
   const unique = [...new Set(candidates.filter(Boolean))];
   let idx = 0;
   img.src = unique[idx] || FALLBACK_SVG;
+  img.onload = () => {
+    if (preferHeader) return;
+    const wallCard = img.closest(".wall-card");
+    if (!wallCard) return;
+    const isLandscape = img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth > img.naturalHeight * 1.15;
+    wallCard.classList.toggle("is-landscape-cover", isLandscape);
+  };
   img.onerror = () => {
     idx += 1;
     if (idx < unique.length) {
@@ -239,7 +278,11 @@ function copyAppId(appid, btn) {
 
 function syncUrl() {
   const p = new URLSearchParams();
-  if (state.activeSection === "ranking") {
+  if (showcase.active) {
+    p.set("tab", "showcase");
+    if (showcase.q.trim()) p.set("sq", showcase.q.trim());
+    if (showcase.badges.size) p.set("sbadges", [...showcase.badges].join(","));
+  } else if (state.activeSection === "ranking") {
     p.set("tab", "ranking");
     if (state.rankMode !== "players") p.set("rmode", state.rankMode);
   } else {
@@ -262,6 +305,9 @@ function loadStateFromUrl() {
   const tab = p.get("tab") || "";
   state.activeSection = tab === "ranking" ? "ranking" : "catalog";
   state.savedOnly = tab === "saved";
+  state.startInShowcase = tab === "showcase";
+  showcase.q = p.get("sq") || "";
+  if (p.get("sbadges")) showcase.badges = new Set(p.get("sbadges").split(",").filter(Boolean));
   state.rankMode = ["players", "downloads", "rising"].includes(p.get("rmode")) ? p.get("rmode") : "players";
   state.q = p.get("q") || "";
   if (p.get("genres")) state.genres = new Set(p.get("genres").split(",").filter(Boolean));
@@ -382,7 +428,8 @@ function resetAllFilters({ keepSearch = false } = {}) {
 
 function syncNavbarActiveState() {
   let targetPreset = "all";
-  if (state.activeSection === "ranking") targetPreset = "ranking";
+  if (showcase.active) targetPreset = "showcase";
+  else if (state.activeSection === "ranking") targetPreset = "ranking";
   else if (state.savedOnly) targetPreset = "saved";
   else if (!state.genres.size && !state.size && !state.q.trim()) {
     if (state.badges.size === 1) {
@@ -436,14 +483,7 @@ function renderActiveChips() {
   if (state.q.trim()) {
     const chip = el("button", "chip-remove", `Search: "${state.q.trim()}" ×`);
     chip.type = "button";
-    chip.onclick = () => {
-      state.q = "";
-      document.getElementById("searchInput").value = "";
-      document.getElementById("searchClearBtn").classList.remove("visible");
-      state.page = 1;
-      syncSidebarActiveStates();
-      loadGames();
-    };
+    chip.onclick = () => clearCatalogSearch();
     wrap.appendChild(chip);
   }
 
@@ -750,6 +790,10 @@ function renderPagination(page, totalPages) {
 }
 
 async function openDetailModal(appid) {
+  if (showcase.active) {
+    showcase.pausedByModal = showcase.playing;
+    if (showcase.playing) pauseShowcasePlayback(false);
+  }
   const modal = document.getElementById("detailModal");
   const body = document.getElementById("modalBody");
   modal.classList.add("open");
@@ -764,14 +808,18 @@ async function openDetailModal(appid) {
     return;
   }
   const details = game.details || {};
+  const forceShowcaseAdultBlur = showcase.active && Boolean(game.badges?.adult);
   body.innerHTML = "";
 
   // Banner
-  const banner = el("div", "modal-hero-banner");
+  const banner = el("div", "modal-hero-banner" + (forceShowcaseAdultBlur ? " showcase-adult-blurred" : ""));
   const bannerImg = el("img");
   bannerImg.alt = game.name;
   bannerImg.src = game.hero_url || details.background || game.header_url || FALLBACK_SVG;
   banner.appendChild(bannerImg);
+  if (forceShowcaseAdultBlur) {
+    banner.appendChild(el("div", "showcase-adult-veil", "18+ ADULT BLURRED IN SHOWCASE"));
+  }
 
   const heroOverlay = el("div", "modal-hero-content");
   const titleEl = el("h2", "", details.name || game.name);
@@ -833,13 +881,16 @@ async function openDetailModal(appid) {
       });
 
       if (item.type === "video") {
-        const vWrap = el("div", "modal-video-wrap");
+        const vWrap = el("div", "modal-video-wrap" + (forceShowcaseAdultBlur ? " showcase-adult-blurred" : ""));
         const video = el("video", "modal-video");
-        video.controls = true;
+        video.controls = !forceShowcaseAdultBlur;
         video.playsInline = true;
         video.preload = "metadata";
         video.poster = item.thumb;
         vWrap.appendChild(video);
+        if (forceShowcaseAdultBlur) {
+          vWrap.appendChild(el("div", "showcase-adult-veil", "18+ ADULT BLURRED"));
+        }
         stageBox.appendChild(vWrap);
 
         const cap = el("div", "trailer-caption-bar");
@@ -847,17 +898,26 @@ async function openDetailModal(appid) {
         cap.appendChild(el("span", "", item.hls_url ? "STEAM HLS STREAM" : "PREVIEW CLIP"));
         stageBox.appendChild(cap);
 
-        attachVideoStream(video, item, idx > 0);
+        if (!forceShowcaseAdultBlur) attachVideoStream(video, item, idx > 0);
       } else {
+        const shotWrap = el("div", forceShowcaseAdultBlur ? "showcase-adult-blurred" : "");
+        shotWrap.style.position = "relative";
         const mainShot = el("img", "modal-shot-main");
         mainShot.src = item.full;
         mainShot.alt = `${game.name} screenshot`;
-        stageBox.appendChild(mainShot);
+        shotWrap.appendChild(mainShot);
+        if (forceShowcaseAdultBlur) {
+          shotWrap.appendChild(el("div", "showcase-adult-veil", "18+ ADULT BLURRED"));
+        }
+        stageBox.appendChild(shotWrap);
       }
     };
 
     mediaItems.forEach((m, idx) => {
-      const wrap = el("div", "modal-shot-thumb-wrap" + (idx === 0 ? " active" : ""));
+      const wrap = el(
+        "div",
+        "modal-shot-thumb-wrap" + (idx === 0 ? " active" : "") + (forceShowcaseAdultBlur ? " showcase-adult-blurred" : "")
+      );
       const th = el("img", "modal-shot-thumb");
       th.src = m.thumb;
       th.alt = m.type === "video" ? `Trailer: ${m.name}` : `Screenshot ${idx + 1}`;
@@ -900,10 +960,17 @@ async function openDetailModal(appid) {
   // Right Steam-style metadata sidebar
   const rightCol = el("div");
   const sideCard = el("div", "modal-sidebar-card");
+  const sideHeaderWrap = el("div", forceShowcaseAdultBlur ? "showcase-adult-blurred" : "");
+  sideHeaderWrap.style.position = "relative";
+  sideHeaderWrap.style.overflow = "hidden";
   const headerImg = el("img", "modal-header-img");
   headerImg.alt = game.name;
   attachImageWithFallback(headerImg, { ...game, header_url: details.header_image || game.header_url }, true);
-  sideCard.appendChild(headerImg);
+  sideHeaderWrap.appendChild(headerImg);
+  if (forceShowcaseAdultBlur) {
+    sideHeaderWrap.appendChild(el("div", "showcase-adult-veil compact", "18+"));
+  }
+  sideCard.appendChild(sideHeaderWrap);
 
   sideCard.appendChild(
     el("p", "card-desc", details.short_description || game.short_description || "No summary available.")
@@ -976,12 +1043,15 @@ async function openDetailModal(appid) {
     relSec.appendChild(el("div", "modal-section-title", `MORE LIKE THIS (${game.genre_name})`));
     const relGrid = el("div", "modal-related-grid");
     for (const rel of game.related) {
-      const rc = el("div", "related-card");
+      const relAdultBlur = showcase.active && Boolean(rel.badges?.adult);
+      const rc = el("div", "related-card" + (relAdultBlur ? " showcase-adult-blurred" : ""));
+      rc.style.position = "relative";
       const rImg = el("img");
       rImg.alt = rel.name;
       rImg.loading = "lazy";
       attachImageWithFallback(rImg, rel, true);
       rc.appendChild(rImg);
+      if (relAdultBlur) rc.appendChild(el("div", "showcase-adult-veil compact", "18+"));
       rc.appendChild(el("div", "related-card-info", rel.name));
       rc.onclick = () => openDetailModal(rel.appid);
       relGrid.appendChild(rc);
@@ -1000,6 +1070,10 @@ function closeDetailModal() {
   });
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
+  if (showcase.active && showcase.pausedByModal) {
+    showcase.pausedByModal = false;
+    resumeShowcasePlayback();
+  }
 }
 
 function showSection(section) {
@@ -1158,16 +1232,42 @@ function renderRankingRows(items, mode) {
   }
 }
 
+function clearCatalogSearch() {
+  clearTimeout(catalogSearchDebounce);
+  const searchInput = document.getElementById("searchInput");
+  const clearBtn = document.getElementById("searchClearBtn");
+  state.q = "";
+  if (searchInput) searchInput.value = "";
+  if (clearBtn) clearBtn.classList.remove("visible");
+  state.page = 1;
+  syncSidebarActiveStates();
+  loadGames();
+}
+
+function isEditableTarget(target) {
+  const tag = target?.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target?.isContentEditable);
+}
+
+function isClearSearchHotkey(e) {
+  const key = (e.key || "").toLowerCase();
+  if (e.altKey && !e.ctrlKey && !e.metaKey && key === "x") return true;
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === "x") return true;
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "Delete" && !isEditableTarget(e.target)) {
+    return true;
+  }
+  return false;
+}
+
 function wireEvents() {
   const searchInput = document.getElementById("searchInput");
   const clearBtn = document.getElementById("searchClearBtn");
-  let debounceTimer = null;
 
   searchInput.addEventListener("input", () => {
     state.q = searchInput.value;
     clearBtn.classList.toggle("visible", state.q.length > 0);
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
+    clearTimeout(catalogSearchDebounce);
+    catalogSearchDebounce = setTimeout(() => {
       if (state.activeSection === "ranking") showSection("catalog");
       state.page = 1;
       syncSidebarActiveStates();
@@ -1176,15 +1276,8 @@ function wireEvents() {
   });
 
   searchInput.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.q) {
-      searchInput.value = "";
-      state.q = "";
-      clearBtn.classList.remove("visible");
-      state.page = 1;
-      syncSidebarActiveStates();
-      loadGames();
-    } else if (e.key === "Enter") {
-      clearTimeout(debounceTimer);
+    if (e.key === "Enter") {
+      clearTimeout(catalogSearchDebounce);
       if (state.activeSection === "ranking") showSection("catalog");
       state.page = 1;
       syncSidebarActiveStates();
@@ -1192,14 +1285,7 @@ function wireEvents() {
     }
   });
 
-  clearBtn.addEventListener("click", () => {
-    searchInput.value = "";
-    state.q = "";
-    clearBtn.classList.remove("visible");
-    state.page = 1;
-    syncSidebarActiveStates();
-    loadGames();
-  });
+  clearBtn.addEventListener("click", () => clearCatalogSearch());
 
   const pillName = document.getElementById("pillSearchName");
   const pillAppId = document.getElementById("pillSearchAppId");
@@ -1308,9 +1394,14 @@ function wireEvents() {
   // Global header presets
   document.querySelectorAll(".gnav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      const preset = btn.dataset.preset;
+      if (preset === "showcase") {
+        enterShowcaseMode("");
+        return;
+      }
+      if (showcase.active) exitShowcaseMode({ skipLoad: true });
       document.querySelectorAll(".gnav-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      const preset = btn.dataset.preset;
       if (preset === "ranking") {
         state.savedOnly = false;
         showSection("ranking");
@@ -1433,16 +1524,704 @@ function wireEvents() {
   document.getElementById("detailModal").addEventListener("click", (e) => {
     if (e.target.id === "detailModal") closeDetailModal();
   });
+
+  wireShowcaseEvents();
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDetailModal();
+    const modalOpen = document.getElementById("detailModal").classList.contains("open");
+    if (modalOpen) {
+      if (e.key === "Escape") closeDetailModal();
+      return;
+    }
+
+    if (!showcase.active) {
+      if (e.key === "Escape" && sidebar.classList.contains("open")) {
+        closeDrawer();
+        return;
+      }
+      const catalogHasQuery = Boolean(state.q.trim() || searchInput?.value.trim());
+      if ((e.key === "Escape" || isClearSearchHotkey(e)) && catalogHasQuery) {
+        e.preventDefault();
+        clearCatalogSearch();
+        showToast("Search cleared");
+        return;
+      }
+      if (e.key === "Escape") closeDetailModal();
+      return;
+    }
+
+    const searchPop = document.getElementById("showcaseSearchPop");
+    const showcaseInput = document.getElementById("showcaseSearchInput");
+    const isTypingInSearch = document.activeElement === showcaseInput;
+    const showcaseHasQuery = Boolean(showcase.q.trim() || showcaseInput?.value.trim());
+
+    if (isClearSearchHotkey(e)) {
+      if (showcaseHasQuery) {
+        e.preventDefault();
+        clearShowcaseSearch();
+        showToast("Search cleared");
+      } else if (e.altKey || e.ctrlKey) {
+        e.preventDefault();
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (searchPop && !searchPop.hidden && !showcaseHasQuery) {
+        hideShowcaseSearchPop();
+      } else if (showcaseHasQuery) {
+        clearShowcaseSearch();
+        showToast("Search cleared");
+      } else {
+        exitShowcaseMode();
+      }
+      return;
+    }
+
+    if (isTypingInSearch) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(showcase.searchDebounce);
+        restartShowcaseStream(showcaseInput.value);
+        scheduleSearchPopCollapse(400);
+      } else {
+        scheduleSearchPopCollapse(3200);
+      }
+      return;
+    }
+
+    if (e.key === " " && !["SELECT", "BUTTON", "INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
+      e.preventDefault();
+      toggleShowcasePlayPause();
+      return;
+    }
+
+    // Any printable keyboard key opens floating Showcase Auto-Search & continues showcasing results
+    if (
+      e.key.length === 1 &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.key !== " " &&
+      showcaseInput
+    ) {
+      e.preventDefault();
+      openShowcaseSearchPop();
+      showcaseInput.value = `${showcaseInput.value}${e.key}`;
+      handleShowcaseSearchInput();
+    }
   });
+}
+
+/* ===========================
+   SHOWCASE INFINITE COLLAGE ENGINE
+   =========================== */
+
+function stopShowcaseAutoScroll() {
+  if (showcase.rafId !== null) {
+    cancelAnimationFrame(showcase.rafId);
+    showcase.rafId = null;
+  }
+  showcase.lastFrameTs = 0;
+}
+
+function startShowcaseAutoScroll() {
+  stopShowcaseAutoScroll();
+  if (!showcase.active || !showcase.playing) return;
+  const stage = document.getElementById("showcaseStage");
+  if (stage) showcase.scrollY = stage.scrollTop;
+  showcase.rafId = requestAnimationFrame(runShowcaseAutoScroll);
+}
+
+function runShowcaseAutoScroll(ts) {
+  if (!showcase.active || !showcase.playing) {
+    showcase.rafId = null;
+    return;
+  }
+  const dt = showcase.lastFrameTs ? Math.min(0.05, (ts - showcase.lastFrameTs) / 1000) : 0;
+  showcase.lastFrameTs = ts;
+
+  const stage = document.getElementById("showcaseStage");
+  if (stage) {
+    maybeLoadMoreShowcaseGames(stage);
+    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+    if (maxScroll > 1) {
+      if (ts < showcase.userScrollPauseUntil) {
+        showcase.scrollY = stage.scrollTop;
+      } else {
+        if (Math.abs(stage.scrollTop - showcase.scrollY) > 4) {
+          showcase.scrollY = stage.scrollTop;
+        }
+        if (showcase.scrollY >= maxScroll - 1) {
+          if (showcase.loadingMore || hasMoreShowcasePages()) {
+            maybeLoadMoreShowcaseGames(stage);
+          } else {
+            if (!showcase.bottomPauseUntil) {
+              showcase.bottomPauseUntil = ts + 1500;
+            } else if (ts >= showcase.bottomPauseUntil) {
+              showcase.bottomPauseUntil = 0;
+              showcase.scrollY = 0;
+              stage.scrollTop = 0;
+            }
+          }
+        } else {
+          showcase.bottomPauseUntil = 0;
+          showcase.scrollY = Math.min(maxScroll, showcase.scrollY + showcase.scrollSpeedPx * dt);
+          stage.scrollTop = showcase.scrollY;
+        }
+      }
+    }
+
+    if (showcase.loadedItems.length && ts - showcase.ambientSampleAt > 4000) {
+      const ratio = stage.scrollHeight > 0 ? (stage.scrollTop + stage.clientHeight * 0.4) / stage.scrollHeight : 0;
+      const idx = Math.max(0, Math.min(showcase.loadedItems.length - 1, Math.floor(ratio * showcase.loadedItems.length)));
+      setShowcaseAmbientGame(showcase.loadedItems[idx]);
+      showcase.ambientSampleAt = ts;
+    }
+  }
+
+  showcase.rafId = requestAnimationFrame(runShowcaseAutoScroll);
+}
+
+function openShowcaseSearchPop() {
+  const pop = document.getElementById("showcaseSearchPop");
+  const input = document.getElementById("showcaseSearchInput");
+  if (pop) pop.hidden = false;
+  if (input) input.focus();
+  scheduleSearchPopCollapse(3500);
+}
+
+function hideShowcaseSearchPop() {
+  clearTimeout(showcase.searchCollapseTimer);
+  const pop = document.getElementById("showcaseSearchPop");
+  const input = document.getElementById("showcaseSearchInput");
+  if (input) input.blur();
+  if (pop) pop.hidden = true;
+}
+
+function scheduleSearchPopCollapse(delayMs = 3000) {
+  clearTimeout(showcase.searchCollapseTimer);
+  showcase.searchCollapseTimer = setTimeout(() => {
+    const input = document.getElementById("showcaseSearchInput");
+    if (showcase.active && document.activeElement !== input) {
+      hideShowcaseSearchPop();
+    } else if (showcase.active) {
+      // Collapse once user finishes typing even if focus remains
+      if (input) input.blur();
+      const pop = document.getElementById("showcaseSearchPop");
+      if (pop) pop.hidden = true;
+    }
+  }, delayMs);
+}
+
+function updateShowcasePlayPauseUi() {
+  const btn = document.getElementById("showcasePlayPauseBtn");
+  if (!btn) return;
+  btn.textContent = showcase.playing ? "⏸" : "▶";
+  btn.classList.toggle("active", showcase.playing);
+}
+
+function setShowcaseAmbientGame(game) {
+  const wrap = document.getElementById("showcaseAmbientBg");
+  const img = document.getElementById("showcaseAmbientImg");
+  if (!wrap || !img || !game) return;
+  const isAdult = Boolean(game.badges?.adult);
+  wrap.classList.toggle("is-adult", isAdult);
+  img.src = game.hero_url || game.header_url || game.cover_url || FALLBACK_SVG;
+}
+
+function pauseShowcasePlayback(updateButton = true) {
+  showcase.playing = false;
+  stopShowcaseAutoScroll();
+  if (updateButton) updateShowcasePlayPauseUi();
+}
+
+function resumeShowcasePlayback() {
+  if (!showcase.active) return;
+  showcase.playing = true;
+  showcase.bottomPauseUntil = 0;
+  updateShowcasePlayPauseUi();
+  startShowcaseAutoScroll();
+}
+
+function toggleShowcasePlayPause() {
+  if (showcase.playing) pauseShowcasePlayback(true);
+  else resumeShowcasePlayback();
+}
+
+function applyShowcaseAdultBlur(container, isAdult, compact = false) {
+  if (!isAdult) return;
+  container.classList.add("showcase-adult-blurred");
+  container.appendChild(
+    el("div", compact ? "showcase-adult-veil compact" : "showcase-adult-veil", compact ? "18+" : "18+ ADULT")
+  );
+}
+
+function buildWallBadges(game, maxBadges = 5) {
+  const row = el("div", "wall-badges");
+  const flags = game.badges || {};
+  const list = [];
+  if (flags.online) list.push({ cls: "online", text: "ONLINE" });
+  if (flags.bypass) list.push({ cls: "bypass", text: "BYPASS" });
+  if (flags.denuvo) list.push({ cls: "denuvo", text: "DENUVO" });
+  if (flags.hypervisor) list.push({ cls: "hypervisor", text: "HV" });
+  if (game.new) list.push({ cls: "new", text: "NEW" });
+
+  list.slice(0, maxBadges).forEach((b) => {
+    row.appendChild(el("span", `wall-badge ${b.cls}`, b.text));
+  });
+  return row;
+}
+
+function syncShowcaseBadgeButtons() {
+  document.querySelectorAll("#showcaseBadgeFilters .showcase-badge-btn").forEach((btn) => {
+    btn.classList.toggle("active", showcase.badges.has(btn.dataset.badge));
+  });
+}
+
+function buildPriceRow(game) {
+  const row = el("div", "wall-price-row");
+  const finalPrice = game.final_price || game.price || "";
+  if (game.discount_pct > 0 && finalPrice) {
+    row.appendChild(el("span", "wall-discount", `-${game.discount_pct}%`));
+    if (game.price && game.price !== finalPrice) {
+      row.appendChild(el("span", "wall-orig-price", game.price));
+    }
+    row.appendChild(el("span", "wall-final-price", finalPrice));
+  } else if (finalPrice) {
+    row.appendChild(el("span", "wall-final-price", finalPrice));
+  }
+  return row;
+}
+
+function hasMoreShowcasePages() {
+  if (!showcase.total) return false;
+  if (showcase.page < showcase.totalPages) return true;
+  return !showcase.q.trim() && showcase.total > showcase.limit;
+}
+
+function updateShowcaseHud() {
+  const status = document.getElementById("showcaseStatusText");
+  const clearBtn = document.getElementById("showcaseSearchClearBtn");
+  const searchCount = document.getElementById("showcaseSearchCount");
+  const queryPill = document.getElementById("showcaseQueryPill");
+  const queryPillText = document.getElementById("showcaseQueryPillText");
+  const hasQ = Boolean(showcase.q.trim());
+
+  if (clearBtn) clearBtn.hidden = !hasQ;
+  if (searchCount) {
+    searchCount.textContent = hasQ ? `${showcase.total.toLocaleString()} matches` : "";
+  }
+  if (queryPill && queryPillText) {
+    queryPill.hidden = !hasQ;
+    if (hasQ) queryPillText.textContent = `🔍 "${showcase.q.trim()}"`;
+  }
+  if (status) {
+    const unit = showcase.total === 1 ? "game" : "games";
+    if (!showcase.total) {
+      status.textContent = "0 games";
+    } else if (showcase.loadedItems.length < showcase.total) {
+      status.textContent = `${showcase.loadedItems.length.toLocaleString()} / ${showcase.total.toLocaleString()} ${unit}`;
+    } else if (!hasQ && showcase.total > showcase.limit) {
+      status.textContent = `${showcase.total.toLocaleString()} ${unit} • ∞`;
+    } else {
+      status.textContent = `${showcase.total.toLocaleString()} ${unit}`;
+    }
+  }
+}
+
+function updateShowcaseLoadFooter(errorMsg = "") {
+  const footer = showcase.footerEl;
+  if (!footer) return;
+  if (!showcase.total || (showcase.total <= 10 && !hasMoreShowcasePages())) {
+    footer.hidden = true;
+    return;
+  }
+  footer.hidden = false;
+  footer.innerHTML = "";
+
+  if (errorMsg) {
+    footer.appendChild(el("span", "", errorMsg));
+    const retryBtn = el("button", "showcase-load-btn", "RETRY LOAD");
+    retryBtn.type = "button";
+    retryBtn.onclick = () => loadMoreShowcaseGames(true);
+    footer.appendChild(retryBtn);
+  } else if (showcase.loadingMore) {
+    footer.appendChild(el("span", "", "Loading more games..."));
+  } else if (hasMoreShowcasePages()) {
+    const btn = el("button", "showcase-load-btn", "LOAD MORE GAMES");
+    btn.type = "button";
+    btn.onclick = () => loadMoreShowcaseGames(true);
+    footer.appendChild(btn);
+  } else {
+    footer.appendChild(el("span", "", `All ${showcase.total.toLocaleString()} games loaded`));
+  }
+}
+
+async function fetchShowcasePage(pageNum, seq) {
+  const params = new URLSearchParams({
+    q: showcase.q.trim(),
+    search_name: String(state.searchName),
+    search_appid: String(state.searchAppId),
+    badges: [...showcase.badges].join(","),
+    hide_adult: String(state.adultMode === "hide"),
+    seed: String(showcase.seed),
+    page: String(pageNum),
+    limit: String(showcase.limit),
+  });
+  const data = await apiFetchJson(`/api/showcase?${params.toString()}`);
+  if (seq !== showcase.fetchSeq) return null;
+  if (!data.ready) {
+    await new Promise((r) => setTimeout(r, 850));
+    if (seq !== showcase.fetchSeq || !showcase.active) return null;
+    return fetchShowcasePage(pageNum, seq);
+  }
+  return data;
+}
+
+function buildShowcaseWallCard(g) {
+  const isAdult = Boolean(g.badges?.adult);
+  const likelyLandscape = !isAdult && /\/(capsule_|header|library_hero)/i.test(String(g.cover_url || ""));
+  const card = el("article", "wall-card" + (likelyLandscape ? " is-landscape-cover" : ""));
+  card.onclick = () => openDetailModal(g.appid);
+  card.onmouseenter = () => setShowcaseAmbientGame(g);
+
+  const img = el("img", "wall-poster");
+  img.alt = g.name;
+  img.loading = "eager";
+  attachImageWithFallback(img, g, false);
+  card.appendChild(img);
+  applyShowcaseAdultBlur(card, isAdult, true);
+
+  const badges = buildWallBadges(g, 5);
+  if (badges.childElementCount) card.appendChild(badges);
+
+  const bottom = el("div", "wall-bottom");
+  bottom.appendChild(el("div", "wall-title", g.name));
+  const priceRow = buildPriceRow(g);
+  if (priceRow.childElementCount) bottom.appendChild(priceRow);
+  card.appendChild(bottom);
+  return card;
+}
+
+function appendShowcaseGames(items) {
+  if (!showcase.gridEl || !items?.length) return;
+  for (const g of items) {
+    if (showcase.loadedIds.has(g.appid)) continue;
+    showcase.loadedIds.add(g.appid);
+    showcase.loadedItems.push(g);
+    showcase.gridEl.appendChild(buildShowcaseWallCard(g));
+  }
+  const fewCls = showcase.total <= 5 && showcase.loadedItems.length <= 5 ? ` few-${showcase.loadedItems.length}` : "";
+  showcase.gridEl.className = `showcase-wall-grid${fewCls}`;
+  if (showcase.loadedItems.length && showcase.ambientSampleAt === 0) {
+    setShowcaseAmbientGame(showcase.loadedItems[0]);
+    showcase.ambientSampleAt = performance.now();
+  }
+}
+
+async function loadMoreShowcaseGames(force = false) {
+  if (!showcase.active || showcase.loadingMore || !hasMoreShowcasePages()) return false;
+  if (!force && performance.now() < showcase.retryAfter) return false;
+
+  const seq = showcase.fetchSeq;
+  showcase.loadingMore = true;
+  showcase.retryAfter = 0;
+  updateShowcaseLoadFooter();
+
+  let failed = false;
+  let nextPage = showcase.page + 1;
+  if (showcase.page >= showcase.totalPages) {
+    showcase.seed = Math.floor(Math.random() * 2147483647) + 1;
+    showcase.loadedIds.clear();
+    nextPage = 1;
+  }
+
+  try {
+    const data = await fetchShowcasePage(nextPage, seq);
+    if (!data || seq !== showcase.fetchSeq || !showcase.active) return false;
+    showcase.total = data.total;
+    showcase.totalPages = data.total_pages;
+    showcase.page = data.page;
+    showcase.seed = data.seed;
+    appendShowcaseGames(data.items || []);
+    updateShowcaseHud();
+    return true;
+  } catch {
+    failed = true;
+    if (seq === showcase.fetchSeq && showcase.active) {
+      showcase.retryAfter = performance.now() + 3000;
+      showcase.loadingMore = false;
+      updateShowcaseLoadFooter("Connection hiccup while loading games.");
+    }
+    return false;
+  } finally {
+    if (seq === showcase.fetchSeq) {
+      showcase.loadingMore = false;
+      if (!failed) updateShowcaseLoadFooter();
+    }
+  }
+}
+
+function maybeLoadMoreShowcaseGames(stage) {
+  if (!stage || !showcase.active || showcase.loadingMore || !hasMoreShowcasePages()) return;
+  if (performance.now() < showcase.retryAfter) return;
+  if (stage.scrollHeight - (stage.scrollTop + stage.clientHeight) < 950) {
+    loadMoreShowcaseGames(false);
+  }
+}
+
+async function ensureShowcaseScrollRunway(seq) {
+  const stage = document.getElementById("showcaseStage");
+  let fills = 0;
+  while (
+    stage &&
+    showcase.active &&
+    seq === showcase.fetchSeq &&
+    hasMoreShowcasePages() &&
+    stage.scrollHeight - stage.clientHeight < 650 &&
+    fills < 2
+  ) {
+    fills += 1;
+    const ok = await loadMoreShowcaseGames(true);
+    if (!ok) break;
+  }
+}
+
+function renderShowcaseEmptyState() {
+  stopShowcaseAutoScroll();
+  const stage = document.getElementById("showcaseStage");
+  stage.innerHTML = "";
+  showcase.gridEl = null;
+  showcase.footerEl = null;
+  const box = el("div", "showcase-empty");
+  box.appendChild(
+    el("h3", "", showcase.q.trim() ? `No games found for "${showcase.q.trim()}"` : "Catalog is syncing...")
+  );
+  box.appendChild(
+    el(
+      "p",
+      "",
+      showcase.q.trim()
+        ? "Keep typing to refine your search, or press ESC to resume all games."
+        : "Waiting for catalog snapshot to finish loading."
+    )
+  );
+  if (showcase.q.trim()) {
+    const btn = el("button", "cyber-btn cyber-btn-primary", "CLEAR SEARCH & RESUME");
+    btn.type = "button";
+    btn.onclick = () => clearShowcaseSearch();
+    box.appendChild(btn);
+  }
+  if (showcase.badges.size) {
+    const badgeBtn = el("button", "cyber-btn cyber-btn-secondary", "CLEAR BADGE FILTERS");
+    badgeBtn.type = "button";
+    badgeBtn.onclick = () => {
+      showcase.badges.clear();
+      syncShowcaseBadgeButtons();
+      restartShowcaseStream(showcase.q);
+    };
+    box.appendChild(badgeBtn);
+  }
+  stage.appendChild(box);
+  updateShowcaseHud();
+}
+
+async function restartShowcaseStream(nextQuery = showcase.q) {
+  showcase.q = String(nextQuery || "");
+  showcase.fetchSeq += 1;
+  const seq = showcase.fetchSeq;
+
+  stopShowcaseAutoScroll();
+  showcase.seed = Math.floor(Math.random() * 2147483647) + 1;
+  showcase.page = 0;
+  showcase.totalPages = 1;
+  showcase.total = 0;
+  showcase.loadedItems = [];
+  showcase.loadedIds.clear();
+  showcase.gridEl = null;
+  showcase.footerEl = null;
+  showcase.loadingMore = false;
+  showcase.retryAfter = 0;
+  showcase.scrollY = 0;
+  showcase.userScrollPauseUntil = 0;
+  showcase.bottomPauseUntil = 0;
+  showcase.ambientSampleAt = 0;
+  showcase.playing = true;
+  updateShowcasePlayPauseUi();
+  updateShowcaseHud();
+  syncUrl();
+
+  const stage = document.getElementById("showcaseStage");
+  if (stage) {
+    stage.scrollTop = 0;
+    stage.innerHTML = '<div class="hero-skeleton">LOADING SHOWCASE...</div>';
+  }
+
+  try {
+    const data = await fetchShowcasePage(1, seq);
+    if (!data || seq !== showcase.fetchSeq || !showcase.active) return;
+
+    showcase.total = data.total;
+    showcase.totalPages = data.total_pages;
+    showcase.page = data.page;
+    showcase.seed = data.seed;
+
+    if (!showcase.total || !data.items?.length) {
+      renderShowcaseEmptyState();
+      return;
+    }
+
+    if (stage) {
+      stage.innerHTML = "";
+      showcase.gridEl = el("div", "showcase-wall-grid");
+      showcase.footerEl = el("div", "showcase-load-footer");
+      stage.appendChild(showcase.gridEl);
+      stage.appendChild(showcase.footerEl);
+    }
+
+    appendShowcaseGames(data.items);
+    updateShowcaseHud();
+    updateShowcaseLoadFooter();
+
+    if (showcase.playing) startShowcaseAutoScroll();
+    await ensureShowcaseScrollRunway(seq);
+  } catch {
+    if (seq === showcase.fetchSeq && showcase.active) {
+      renderShowcaseEmptyState();
+    }
+  }
+}
+
+function handleShowcaseSearchInput() {
+  const input = document.getElementById("showcaseSearchInput");
+  if (!input) return;
+  const val = input.value;
+  document.getElementById("showcaseSearchClearBtn").hidden = !val.trim();
+  scheduleSearchPopCollapse(3200);
+  clearTimeout(showcase.searchDebounce);
+  showcase.searchDebounce = setTimeout(() => {
+    restartShowcaseStream(val);
+  }, 240);
+}
+
+function clearShowcaseSearch() {
+  const input = document.getElementById("showcaseSearchInput");
+  if (input) input.value = "";
+  hideShowcaseSearchPop();
+  clearTimeout(showcase.searchDebounce);
+  restartShowcaseStream("");
+}
+
+function enterShowcaseMode(initialQuery = "") {
+  showcase.active = true;
+  showcase.pausedByModal = false;
+  document.documentElement.style.overflow = "hidden";
+  document.body.style.overflow = "hidden";
+  const overlay = document.getElementById("showcaseOverlay");
+  if (overlay) overlay.hidden = false;
+
+  const stage = document.getElementById("showcaseStage");
+  if (stage) stage.focus({ preventScroll: true });
+
+  const input = document.getElementById("showcaseSearchInput");
+  if (input) input.value = initialQuery;
+  hideShowcaseSearchPop();
+  syncShowcaseBadgeButtons();
+  syncNavbarActiveState();
+  restartShowcaseStream(initialQuery);
+}
+
+function exitShowcaseMode({ skipLoad = false } = {}) {
+  showcase.active = false;
+  showcase.pausedByModal = false;
+  showcase.fetchSeq += 1;
+  stopShowcaseAutoScroll();
+  clearTimeout(showcase.searchDebounce);
+  hideShowcaseSearchPop();
+  document.documentElement.style.overflow = "";
+  document.body.style.overflow = "";
+  const overlay = document.getElementById("showcaseOverlay");
+  if (overlay) overlay.hidden = true;
+  syncNavbarActiveState();
+  syncUrl();
+  if (!skipLoad && !state.lastItems.length && state.activeSection === "catalog") {
+    loadGames();
+  }
+}
+
+function wireShowcaseEvents() {
+  const exitBtn = document.getElementById("showcaseExitBtn");
+  if (exitBtn) exitBtn.addEventListener("click", () => exitShowcaseMode());
+
+  const playBtn = document.getElementById("showcasePlayPauseBtn");
+  if (playBtn) playBtn.addEventListener("click", toggleShowcasePlayPause);
+
+  const searchToggle = document.getElementById("showcaseSearchToggleBtn");
+  if (searchToggle) {
+    searchToggle.addEventListener("click", () => {
+      const pop = document.getElementById("showcaseSearchPop");
+      if (pop && !pop.hidden) hideShowcaseSearchPop();
+      else openShowcaseSearchPop();
+    });
+  }
+
+  const queryPill = document.getElementById("showcaseQueryPill");
+  if (queryPill) queryPill.addEventListener("click", clearShowcaseSearch);
+
+  const searchInput = document.getElementById("showcaseSearchInput");
+  if (searchInput) searchInput.addEventListener("input", handleShowcaseSearchInput);
+
+  const clearBtn = document.getElementById("showcaseSearchClearBtn");
+  if (clearBtn) clearBtn.addEventListener("click", clearShowcaseSearch);
+
+  const speedSel = document.getElementById("showcaseSpeedSelect");
+  if (speedSel) {
+    speedSel.addEventListener("change", (e) => {
+      showcase.scrollSpeedPx = parseInt(e.target.value, 10) || 44;
+    });
+  }
+
+  document.querySelectorAll("#showcaseBadgeFilters .showcase-badge-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.badge;
+      if (showcase.badges.has(key)) showcase.badges.delete(key);
+      else showcase.badges.add(key);
+      syncShowcaseBadgeButtons();
+      restartShowcaseStream(showcase.q);
+    });
+  });
+
+  const stage = document.getElementById("showcaseStage");
+  if (stage) {
+    const markUserScroll = () => {
+      if (showcase.active) showcase.userScrollPauseUntil = performance.now() + 1000;
+    };
+    stage.addEventListener("wheel", markUserScroll, { passive: true });
+    stage.addEventListener("touchmove", markUserScroll, { passive: true });
+    stage.addEventListener(
+      "scroll",
+      () => {
+        if (!showcase.active) return;
+        if (Math.abs(stage.scrollTop - showcase.scrollY) > 3) {
+          showcase.scrollY = stage.scrollTop;
+          showcase.userScrollPauseUntil = performance.now() + 1000;
+        }
+        maybeLoadMoreShowcaseGames(stage);
+      },
+      { passive: true }
+    );
+  }
 }
 
 loadStateFromUrl();
 wireEvents();
 syncSidebarActiveStates();
 fetchMeta();
-if (state.activeSection === "ranking") {
+if (state.startInShowcase) {
+  enterShowcaseMode(showcase.q);
+} else if (state.activeSection === "ranking") {
   showSection("ranking");
 } else {
   loadGames();

@@ -222,6 +222,44 @@ async def list_games(
     return result
 
 
+@app.get("/api/showcase")
+async def showcase_games(
+    q: str = Query(default="", max_length=120),
+    search_name: bool = Query(default=True),
+    search_appid: bool = Query(default=True),
+    genres: str = Query(default=""),
+    badges: str = Query(default=""),
+    hide_adult: bool = Query(default=False),
+    size: str = Query(default=""),
+    appids: str = Query(default=""),
+    seed: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=30, ge=1, le=40),
+) -> dict[str, Any]:
+    genre_list = [g.strip() for g in genres.split(",") if g.strip()] if genres else None
+    badge_list = [b.strip() for b in badges.split(",") if b.strip()] if badges else None
+    appid_list = [a.strip() for a in appids.split(",") if a.strip()] if appids else None
+
+    result = catalog.showcase_batch(
+        q=q,
+        search_name=search_name,
+        search_appid=search_appid,
+        genres=genre_list,
+        badges=badge_list,
+        hide_adult=hide_adult,
+        size=size.strip(),
+        appids=appid_list,
+        seed=seed,
+        page=page,
+        limit=limit,
+    )
+    if not result["ready"] or not result["items"]:
+        return result
+    hydrated = await steam.hydrate_batch([x["appid"] for x in result["items"]])
+    result["items"] = [_merge_card_payload(x, hydrated.get(x["appid"], {})) for x in result["items"]]
+    return result
+
+
 @app.get("/api/random")
 async def random_game(
     genres: str = Query(default=""),

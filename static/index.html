@@ -34,6 +34,7 @@
           <button type="button" class="gnav-btn" data-preset="denuvo">DENUVO</button>
           <button type="button" class="gnav-btn" data-preset="hypervisor">HYPERVISOR</button>
           <button type="button" class="gnav-btn" data-preset="ranking">RANKING</button>
+          <button type="button" class="gnav-btn gnav-showcase-btn" data-preset="showcase">▶ SHOWCASE</button>
           <button type="button" class="gnav-btn" data-preset="saved">MY LIST (<span id="savedNavCount">0</span>)</button>
         </nav>
       </div>
@@ -72,7 +73,7 @@
             <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
           </svg>
           <input type="text" id="searchInput" class="search-input" placeholder="Search title, series, or AppID..." autocomplete="off" />
-          <button type="button" id="searchClearBtn" class="search-clear" title="Clear search">×</button>
+          <button type="button" id="searchClearBtn" class="search-clear" title="Clear search (Esc / Alt+X)">×</button>
           <div class="search-mode-pills" role="group" aria-label="Search fields">
             <button type="button" id="pillSearchName" class="search-mode-pill active" title="Match game title">Title</button>
             <button type="button" id="pillSearchAppId" class="search-mode-pill active" title="Match Steam AppID">AppID</button>
@@ -227,6 +228,60 @@
       <div class="ranking-board" id="rankingBoard"></div>
     </section>
   </div>
+
+  <!-- Showcase Mode Fullscreen Infinite Collage Overlay -->
+  <section class="showcase-overlay" id="showcaseOverlay" hidden aria-label="Showcase Collage Mode">
+    <div class="showcase-ambient-bg" id="showcaseAmbientBg" aria-hidden="true">
+      <img id="showcaseAmbientImg" alt="" />
+    </div>
+
+    <div class="showcase-top-bar">
+      <div class="showcase-top-left">
+        <span class="showcase-count-label" id="showcaseStatusText">0 games</span>
+        <div class="showcase-badge-filters" id="showcaseBadgeFilters" role="group" aria-label="Filter Showcase by badge">
+          <button type="button" class="showcase-badge-btn badge-online" data-badge="online">ONLINE</button>
+          <button type="button" class="showcase-badge-btn badge-bypass" data-badge="bypass">BYPASS</button>
+          <button type="button" class="showcase-badge-btn badge-denuvo" data-badge="denuvo">DENUVO</button>
+          <button type="button" class="showcase-badge-btn badge-hypervisor" data-badge="hypervisor" title="Hypervisor">HV</button>
+          <button type="button" class="showcase-badge-btn badge-new" data-badge="new">NEW</button>
+        </div>
+        <button type="button" class="showcase-active-query-pill" id="showcaseQueryPill" hidden title="Click or press Delete / Alt+X / Esc to clear search">
+          <span id="showcaseQueryPillText"></span>
+          <span>×</span>
+        </button>
+      </div>
+
+      <div class="showcase-float-controls" id="showcaseFloatControls">
+        <button type="button" id="showcaseSearchToggleBtn" class="showcase-mini-btn" title="Search Showcase (or press any key)">🔍</button>
+        <select id="showcaseSpeedSelect" class="showcase-mini-select" aria-label="Auto-scroll speed" title="Auto-scroll speed">
+          <option value="22">0.5×</option>
+          <option value="44" selected>1×</option>
+          <option value="88">2×</option>
+        </select>
+        <button type="button" id="showcasePlayPauseBtn" class="showcase-mini-btn active" title="Pause / Resume Auto-Scroll (Space)">⏸</button>
+        <span class="showcase-adult-lock" title="18+ titles are always blurred in Showcase Mode">18+ 🔒</span>
+        <button type="button" id="showcaseExitBtn" class="showcase-mini-btn exit" title="Exit Showcase (Esc)">✕</button>
+      </div>
+    </div>
+
+    <!-- Floating Keyboard Auto-Search Pill (appears when typing or clicking 🔍) -->
+    <div class="showcase-search-pop" id="showcaseSearchPop" hidden>
+      <svg class="search-svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+        <path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+      </svg>
+      <input
+        type="text"
+        id="showcaseSearchInput"
+        class="showcase-search-input"
+        placeholder="Type to auto-search (Esc / Alt+X / Del to clear)..."
+        autocomplete="off"
+      />
+      <span class="showcase-search-count" id="showcaseSearchCount"></span>
+      <button type="button" id="showcaseSearchClearBtn" class="showcase-search-clear" title="Clear search (Esc / Alt+X)" hidden>×</button>
+    </div>
+
+    <div class="showcase-stage" id="showcaseStage" tabindex="-1"></div>
+  </section>
 
   <!-- Steam Store Style Game Detail Modal -->
   <div class="modal-backdrop" id="detailModal" aria-hidden="true">

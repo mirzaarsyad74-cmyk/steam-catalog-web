@@ -85,6 +85,7 @@ class CatalogStore:
         self._refresh_task: asyncio.Task[None] | None = None
         self._rank_state: dict[str, dict[str, dict[str, Any]]] = {}
         self.on_rank_save: Callable[[str, dict[str, dict[str, Any]]], None] | None = None
+        self._showcase_cache: dict[tuple[Any, ...], list[str]] = {}
 
     async def start(self) -> None:
         self._load_seed()
@@ -121,6 +122,7 @@ class CatalogStore:
         self.by_appid = by_appid
         self.genre_counts = genre_meta
         self.badge_counts = dict(badges)
+        self._showcase_cache.clear()
         if not from_seed:
             self.last_refresh_ts = time.time()
         self.ready = True
@@ -290,6 +292,84 @@ class CatalogStore:
     ) -> dict[str, Any] | None:
         pool = self._filter_items(genres=genres, badges=badges, hide_adult=hide_adult, size=size)
         return random.choice(pool) if pool else None
+
+    def showcase_batch(
+        self,
+        *,
+        q: str = "",
+        search_name: bool = True,
+        search_appid: bool = True,
+        genres: list[str] | None = None,
+        badges: list[str] | None = None,
+        hide_adult: bool = False,
+        size: str = "",
+        appids: list[str] | None = None,
+        seed: int | None = None,
+        page: int = 1,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """Return a deterministic shuffled catalog slice (or ranked search slice) for Showcase Mode."""
+        seed_val = int(seed) if seed is not None else random.randint(1, 2_147_483_647)
+        q_clean = q.strip().lower()
+        cache_key = (
+            seed_val,
+            q_clean,
+            search_name,
+            search_appid,
+            tuple(sorted(genres)) if genres else (),
+            tuple(sorted(badges)) if badges else (),
+            hide_adult,
+            size,
+            tuple(appids) if appids is not None else None,
+        )
+
+        ordered_ids = self._showcase_cache.get(cache_key)
+        if ordered_ids is None:
+            pool = self._filter_items(
+                q=q,
+                search_name=search_name,
+                search_appid=search_appid,
+                genres=genres,
+                badges=badges,
+                hide_adult=hide_adult,
+                size=size,
+                appids=appids,
+            )
+            if q_clean:
+                # Prioritize exact AppID / prefix matches and popular titles during Showcase Auto-Search
+                pool.sort(
+                    key=lambda x: (
+                        0 if x["appid"] == q_clean else 1 if x["name_lc"].startswith(q_clean) else 2,
+                        -x["downloads"],
+                        x["name_lc"],
+                    )
+                )
+                ordered_ids = [item["appid"] for item in pool]
+            else:
+                ordered_ids = [item["appid"] for item in pool]
+                random.Random(seed_val).shuffle(ordered_ids)
+
+            if len(self._showcase_cache) >= 4:
+                self._showcase_cache.pop(next(iter(self._showcase_cache)), None)
+            self._showcase_cache[cache_key] = ordered_ids
+
+        total = len(ordered_ids)
+        limit = max(1, min(limit, 40))
+        total_pages = max(1, (total + limit - 1) // limit)
+        page = max(1, min(page, total_pages))
+        start = (page - 1) * limit
+        slice_ids = ordered_ids[start : start + limit]
+        slice_items = [self.by_appid[aid] for aid in slice_ids if aid in self.by_appid]
+
+        return {
+            "ready": self.ready,
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "total_pages": total_pages,
+            "seed": seed_val,
+            "items": slice_items,
+        }
 
     def related_items(self, entry: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
         """Find related titles sharing the same primary Steam genre."""

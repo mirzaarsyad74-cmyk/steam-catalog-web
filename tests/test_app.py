@@ -107,6 +107,20 @@ def test_parse_browse_trailers() -> None:
         assert tr["name"] == "Launch Trailer"
         assert tr["hls_url"].endswith("hls_264_master.m3u8?t=123")
         assert tr["microtrailer_mp4"].endswith("micro.mp4?t=123")
+
+        # Steam auto-generated smeared-bottom portrait.png must be skipped in favor of crisp capsule/header
+        smeared = client._parse_browse_item({
+            "appid": 385830,
+            "name": "Burgers",
+            "assets": {
+                "asset_url_format": "steam/apps/385830/${FILENAME}?t=1605113612",
+                "library_capsule": "portrait.png",
+                "main_capsule": "capsule_616x353.jpg",
+                "header": "header.jpg",
+            },
+        })
+        assert "portrait.png" not in smeared["cover_url"]
+        assert smeared["cover_url"].endswith("capsule_616x353.jpg?t=1605113612")
     finally:
         import asyncio
         asyncio.run(client.close())
@@ -166,6 +180,92 @@ def test_seed_snapshot_load() -> None:
     assert "1091500" in store.by_appid
 
 
+def test_showcase_batch_and_api() -> None:
+    store = CatalogStore()
+    entries = [
+        normalize_entry({"appid": str(100 + i), "name": f"Action Game {i}", "downloads": i * 10})
+        for i in range(15)
+    ]
+    entries.append(
+        normalize_entry({
+            "appid": "999",
+            "name": "Cyber Adult Special",
+            "downloads": 500,
+            "content_descriptors": ["1", "3"],
+        })
+    )
+    entries.append(
+        normalize_entry({
+            "appid": "1091500",
+            "name": "Cyberpunk 2077",
+            "downloads": 9000,
+        })
+    )
+    store._apply_raw_list(
+        [
+            {"appid": e["appid"], "name": e["name"], "downloads": e["downloads"], "content_descriptors": e["descriptors"]}
+            for e in entries
+        ]
+    )
+
+    # Full catalog pagination with fixed seed produces unique items across pages
+    p1 = store.showcase_batch(seed=42, page=1, limit=10)
+    p2 = store.showcase_batch(seed=42, page=2, limit=10)
+    assert p1["total"] == 17 and p1["total_pages"] == 2
+    ids1 = [x["appid"] for x in p1["items"]]
+    ids2 = [x["appid"] for x in p2["items"]]
+    assert len(ids1) == 10 and len(ids2) == 7
+    assert set(ids1).isdisjoint(set(ids2))
+
+    # Search filtering prioritizes exact/prefix match + downloads and keeps adult flag intact
+    search_res = store.showcase_batch(q="cyber", seed=42, page=1, limit=10)
+    assert search_res["total"] == 2
+    assert search_res["items"][0]["appid"] == "1091500"
+    assert search_res["items"][1]["appid"] == "999"
+    assert search_res["items"][1]["adult"] is True
+
+    # Hide adult filtering works when requested
+    hide_adult_res = store.showcase_batch(q="cyber", hide_adult=True, seed=42, page=1, limit=10)
+    assert hide_adult_res["total"] == 1
+    assert hide_adult_res["items"][0]["appid"] == "1091500"
+
+    # FastAPI /api/showcase integration test with offline hydration stub
+    import asyncio
+    import httpx
+    from app import main
+    from app.steam import fallback_steam_meta
+
+    orig_catalog = main.catalog
+    orig_hydrate = main.steam.hydrate_batch
+    main.catalog = store
+
+    async def fake_hydrate(appids: list[str]):
+        return {aid: fallback_steam_meta(aid) for aid in appids}
+
+    main.steam.hydrate_batch = fake_hydrate
+    try:
+        async def run_api_checks():
+            transport = httpx.ASGITransport(app=main.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r_all = await client.get("/api/showcase?seed=7&page=1&limit=8")
+                assert r_all.status_code == 200
+                body_all = r_all.json()
+                assert body_all["ready"] is True
+                assert body_all["total"] == 17
+                assert len(body_all["items"]) == 8
+
+                r_q = await client.get("/api/showcase?q=cyber&page=1&limit=10")
+                assert r_q.status_code == 200
+                body_q = r_q.json()
+                assert body_q["total"] == 2
+                assert body_q["items"][1]["badges"]["adult"] is True
+
+        asyncio.run(run_api_checks())
+    finally:
+        main.catalog = orig_catalog
+        main.steam.hydrate_batch = orig_hydrate
+
+
 if __name__ == "__main__":
     test_normalize_badges_and_genres()
     test_sanitize_steam_html()
@@ -175,4 +275,5 @@ if __name__ == "__main__":
     test_ranking_deltas()
     test_size_appids_related_and_snapshot_persistence()
     test_seed_snapshot_load()
+    test_showcase_batch_and_api()
     print("All unit tests passed!")

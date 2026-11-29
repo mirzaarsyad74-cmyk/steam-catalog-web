@@ -118,6 +118,13 @@ def _resolve_asset_url(fmt: str, filename: str | None) -> str | None:
     return STEAM_ASSET_BASE + fmt.replace("${FILENAME}", filename)
 
 
+def _real_portrait_asset(filename: str | None) -> str | None:
+    """Reject Steam's auto-generated smeared-bottom portrait.png fallback."""
+    if not filename or str(filename).lower().startswith("portrait."):
+        return None
+    return filename
+
+
 def fallback_steam_meta(appid: str) -> dict[str, Any]:
     """Predictable Steam CDN URLs used only if Steam API is unavailable."""
     return {
@@ -239,7 +246,7 @@ class SteamStoreClient:
                     data = json.loads(row[0])
                     ttl = META_TTL_OK if data.get("found") else META_TTL_MISS
                     expires_at = int(row[1]) + ttl
-                    if expires_at > now and "trailers" in data and data.get("currency") == "MY":
+                    if expires_at > now and "trailers" in data and data.get("currency") == "MY" and "/portrait.png" not in (data.get("cover_url") or ""):
                         hits[appid] = data
                         self._put_lru(appid, expires_at, data)
                         continue
@@ -252,8 +259,8 @@ class SteamStoreClient:
         fmt = assets.get("asset_url_format") or ""
 
         cover_url = (
-            _resolve_asset_url(fmt, assets.get("library_capsule_2x"))
-            or _resolve_asset_url(fmt, assets.get("library_capsule"))
+            _resolve_asset_url(fmt, _real_portrait_asset(assets.get("library_capsule_2x")))
+            or _resolve_asset_url(fmt, _real_portrait_asset(assets.get("library_capsule")))
             or _resolve_asset_url(fmt, assets.get("main_capsule_2x"))
             or _resolve_asset_url(fmt, assets.get("main_capsule"))
             or _resolve_asset_url(fmt, assets.get("header_2x"))
